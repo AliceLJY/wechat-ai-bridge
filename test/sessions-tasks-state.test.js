@@ -182,6 +182,42 @@ test("back-to-back tasks for one chat get distinct ids and the newest is the act
   assert.equal(failed.error_code, "EXECUTOR_ERROR");
 });
 
+// PR #14 疑似 bug 第 6 条：已取消 / 已完成的任务不能被后来的 started / approved / completed / failed 改回去。
+test("a cancelled or completed task stays that way; a tool rejection can still be followed by completion", async () => {
+  if (!(await load())) return;
+  const chat = 6001;
+  const make = () => tasks.createTask({ chatId: chat, backend: "claude", executor: "direct", capability: "ai_turn", action: "stream_query" });
+  const status = (id) => tasks.recentTasks(chat, 50).find((r) => r.task_id === id).status;
+
+  const cancelled = make();
+  tasks.markTaskStarted(cancelled);
+  tasks.cancelTask(cancelled, "user cancelled");
+  tasks.markTaskStarted(cancelled);
+  tasks.markTaskApproved(cancelled, "Bash");
+  tasks.completeTask(cancelled, "late result");
+  tasks.failTask(cancelled, "late failure", "X");
+  assert.equal(status(cancelled), "cancelled");
+  assert.equal(tasks.recentTasks(chat, 50).find((r) => r.task_id === cancelled).result_summary, "user cancelled");
+
+  const done = make();
+  tasks.markTaskStarted(done);
+  tasks.completeTask(done, "ok");
+  tasks.markTaskStarted(done);
+  tasks.failTask(done, "late", "X");
+  tasks.setTaskApprovalRequired(done, "Bash");
+  assert.equal(status(done), "completed");
+  assert.equal(tasks.getActiveTask(chat), null);
+
+  // 现有流程不受影响：工具被拒（记 failed）后，后续工具获批、本轮正常结束，仍记 completed
+  const rejectedThenOk = make();
+  tasks.markTaskStarted(rejectedThenOk);
+  tasks.markTaskRejected(rejectedThenOk, "Bash");
+  assert.equal(status(rejectedThenOk), "failed");
+  tasks.markTaskApproved(rejectedThenOk, "Read");
+  tasks.completeTask(rejectedThenOk, "ok");
+  assert.equal(status(rejectedThenOk), "completed");
+});
+
 test("cleanup: remove the temporary databases", () => {
   if (!dbRoot) return;
   try {

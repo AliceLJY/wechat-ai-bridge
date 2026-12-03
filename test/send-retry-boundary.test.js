@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classifyError, withRetry } from "../send-retry.js";
-import { MAX_TEXT_LENGTH, sendLongText, sendText } from "../weixin/send.js";
+import { MAX_TEXT_LENGTH, sendFile, sendImage, sendLongText, sendText } from "../weixin/send.js";
 
 async function withInstantTimers(fn) {
   const realSetTimeout = globalThis.setTimeout;
@@ -57,9 +57,10 @@ test("classifies status codes and messages the way the retry loop relies on", ()
   assert.equal(classifyError(httpError(401)), "client_error");
   assert.equal(classifyError(httpError(403)), "client_error");
   assert.equal(classifyError(new Error("fetch failed")), "network");
-  assert.equal(classifyError(undefined), "network");
-  assert.equal(classifyError(null), "network");
-  assert.equal(classifyError("plain string"), "network");
+  // PR #14 第 10 条：抛出来的不是 Error 对象（undefined、null、字符串）说明是代码问题，不当网络错误重试
+  assert.equal(classifyError(undefined), "unknown");
+  assert.equal(classifyError(null), "unknown");
+  assert.equal(classifyError("plain string"), "unknown");
 });
 
 test("retries are bounded: maxRetries+1 attempts, exponential backoff, then the last error is thrown", async () => {
@@ -195,4 +196,145 @@ test("sendLongText hard-cuts a single line with no breaks and closes an open cod
     assert.equal(firstFences % 2, 0, "first chunk must close its fence");
     assert.ok(chunks.every((c) => c.length <= MAX_TEXT_LENGTH + 4));
   });
+});
+
+// PR #14 疑似 bug 第 9 条：一条消息的几次重试要共用同一个 client_id，服务端才能去重；不同消息的 client_id 不同。
+test("retries of one message reuse the same client_id; separate messages get different ones", async () => {
+  await withInstantTimers(async () => {
+    await withFetch((call, n) => (n <= 2 ? new Response("busy", { status: 502 }) : jsonResponse(200, { ret: 0 })), async (calls) => {
+      await sendText("t", "friend@im.wechat", "hello", "c");
+      assert.equal(calls.length, 3);
+      const ids = calls.map((c) => c.body.msg.client_id);
+      assert.match(ids[0], /^wab-/);
+      assert.deepEqual(ids, [ids[0], ids[0], ids[0]], "all attempts of one message share a client_id");
+      await sendText("t", "friend@im.wechat", "second message", "c");
+      assert.notEqual(calls[3].body.msg.client_id, ids[0], "a new message gets a new client_id");
+    });
+  });
+});
+
+test("sendImage and sendFile also keep one client_id across their retries", async () => {
+  const ref = { encrypt_query_param: "q", aes_key: "0123456789abcdef", file_size: 3, file_name: "a.txt" };
+  for (const send of [sendImage, sendFile]) {
+    await withInstantTimers(async () => {
+      await withFetch((call, n) => (n === 1 ? new Response("busy", { status: 503 }) : jsonResponse(200, { ret: 0 })), async (calls) => {
+        await send("t", "friend@im.wechat", "c", ref);
+        assert.equal(calls.length, 2, send.name);
+        assert.equal(calls[0].body.msg.client_id, calls[1].body.msg.client_id, send.name);
+      });
+    });
+  }
+});
+
+// PR #14 疑似 bug 第 10 条：代码 bug（TypeError、ReferenceError 等）不重试；真正的网络错误照旧重试。
+test("programming errors are not retried, while real network failures from Node and Bun still are", async () => {
+  assert.equal(classifyError(new TypeError("Cannot read properties of undefined (reading 'x')")), "unknown");
+  assert.equal(classifyError(new ReferenceError("foo is not defined")), "unknown");
+  assert.equal(classifyError(new SyntaxError("Unexpected token < in JSON at position 0")), "unknown");
+  assert.equal(classifyError(new RangeError("Invalid array length")), "unknown");
+  assert.equal(classifyError(Object.assign(new TypeError("The \"url\" argument must be of type string"), { code: "ERR_INVALID_ARG_TYPE" })), "unknown");
+
+  assert.equal(classifyError(new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) })), "network");
+  // Bun 1.4.4 实测形态：fetch 网络错误是 TypeError、带 code，消息以 code 开头；经 iLinkPost 抛出时带网络标记
+  assert.equal(classifyError(await iLinkErrorFrom(bunFetchError("ECONNREFUSED", "Unable to connect. Is the computer able to access the url?"))), "network");
+  assert.equal(classifyError(Object.assign(new Error("The socket connection was closed unexpectedly."), { code: "ECONNRESET" })), "network");
+  assert.equal(classifyError(new Error("something the stack did not label")), "network", "a plain Error with an unrecognised message keeps the old retryable default");
+
+  await withInstantTimers(async (delays) => {
+    let attempts = 0;
+    await assert.rejects(withRetry(async () => { attempts++; throw new TypeError("x is not a function"); }), TypeError);
+    assert.equal(attempts, 1);
+    assert.deepEqual(delays, []);
+  });
+});
+
+// PR #14 疑似 bug 第 10 条：retry_after 要封顶，服务端（或报错文本）给个离谱的数不能让这个 chat 卡上一天。
+test("retry_after is capped at 60 seconds, from parameters or message text, and junk values fall back to backoff", async () => {
+  await withInstantTimers(async (delays) => {
+    let attempts = 0;
+    const result = await withRetry(async () => {
+      attempts++;
+      if (attempts === 1) throw httpError(429, "Too Many Requests: retry after 99999");
+      if (attempts === 2) throw Object.assign(httpError(429), { parameters: { retry_after: 99999 } });
+      if (attempts === 3) throw Object.assign(httpError(429), { parameters: { retry_after: -5 } });
+      return "sent";
+    });
+    assert.equal(result, "sent");
+    assert.equal(delays[0], 60200);
+    assert.equal(delays[1], 60200);
+    assert.ok(delays[2] >= 4000 && delays[2] < 4500, `junk retry_after falls back to backoff, got ${delays[2]}`);
+  });
+});
+
+// 审查建议：网络错误靠 weixin/api.js 在 fetch 处打标记判断，不靠错误类型或消息反推。
+// 下面的错误形态都按 Node 26 / Bun 1.4.4 本机实测构造。
+function nodeFetchError(causeCode, causeMessage = causeCode) {
+  return new TypeError("fetch failed", { cause: Object.assign(new Error(causeMessage), { code: causeCode }) });
+}
+function bunFetchError(code, text) {
+  return Object.assign(new TypeError(`${code}: ${text}`), { code });
+}
+// 已收到 200 响应头、读响应体时出错
+function brokenBody(err) {
+  return { ok: true, status: 200, json: async () => { throw err; }, text: async () => "" };
+}
+async function iLinkErrorFrom(err) {
+  const { iLinkPost } = await import("../weixin/api.js");
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw err; };
+  try {
+    await iLinkPost("/ilink/bot/sendmessage", {}, "t");
+  } catch (caught) {
+    return caught;
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  throw new Error("iLinkPost did not throw");
+}
+async function attemptsFor(responder) {
+  return withInstantTimers(() => withFetch(responder, async (calls) => {
+    await sendText("t", "friend@im.wechat", "hello", "c").catch(() => {});
+    return calls.length;
+  }));
+}
+
+test("request-phase network failures (refused, reset, DNS, timeout) are retried for both Node and Bun error shapes", async () => {
+  const cases = {
+    "node refused": nodeFetchError("ECONNREFUSED", "connect ECONNREFUSED 127.0.0.1:9"),
+    "node DNS": nodeFetchError("ENOTFOUND", "getaddrinfo ENOTFOUND ilinkai.weixin.qq.com"),
+    "node headers timeout": nodeFetchError("UND_ERR_HEADERS_TIMEOUT", "Headers Timeout Error"),
+    "node reset before response": nodeFetchError("UND_ERR_SOCKET", "other side closed"),
+    "bun refused": bunFetchError("ECONNREFUSED", "Unable to connect. Is the computer able to access the url?"),
+    "bun reset": bunFetchError("ECONNRESET", "The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"),
+    "bun address not available": bunFetchError("EADDRNOTAVAIL", "Was there a typo in the url or port?"),
+  };
+  for (const [label, err] of Object.entries(cases)) {
+    assert.equal(await attemptsFor(() => { throw err; }), 4, label);
+  }
+});
+
+test("failures after a 200 arrived (body cut off mid-way, body not JSON) and an invalid URL are not retried", async () => {
+  const cases = {
+    "node body cut off": () => brokenBody(new TypeError("terminated", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) })),
+    "bun body cut off": () => brokenBody(bunFetchError("ECONNRESET", "The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()")),
+    "200 html": () => new Response("<html>gateway</html>", { status: 200, headers: { "Content-Type": "text/html" } }),
+    "node invalid url": () => { throw new TypeError("Failed to parse URL from not a url", { cause: Object.assign(new TypeError("Invalid URL"), { code: "ERR_INVALID_URL" }) }); },
+    "bun invalid url": () => { throw Object.assign(new TypeError("fetch() URL is invalid"), { code: "ERR_INVALID_URL" }); },
+  };
+  for (const [label, responder] of Object.entries(cases)) {
+    assert.equal(await attemptsFor(responder), 1, label);
+  }
+});
+
+test("a fetch the caller aborted keeps its AbortError and is not marked as a network failure", async () => {
+  const { iLinkPost } = await import("../weixin/api.js");
+  const ac = new AbortController();
+  ac.abort();
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new DOMException("This operation was aborted", "AbortError"); };
+  try {
+    await assert.rejects(iLinkPost("/ilink/bot/getupdates", {}, "t", undefined, { signal: ac.signal }), (err) => err.name === "AbortError" && err.isNetworkError !== true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

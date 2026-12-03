@@ -7,6 +7,10 @@ import { withRetry } from "../send-retry.js";
 
 const MAX_TEXT_LENGTH = 2000; // 保守切分长度
 
+function newClientId() {
+  return `wab-${randomUUID().slice(0, 8)}`;
+}
+
 /**
  * 发送文本消息
  * @param {string} token
@@ -15,11 +19,13 @@ const MAX_TEXT_LENGTH = 2000; // 保守切分长度
  * @param {string} contextToken - 从收到的消息中原样带回
  */
 export async function sendText(token, toUserId, text, contextToken) {
+  // client_id 在重试循环外生成：第一次其实已送达、只是响应 5xx 或断开时，重试带同一个 ID，服务端可以去重
+  const clientId = newClientId();
   return withRetry(async () => {
     const resp = await iLinkPost("/ilink/bot/sendmessage", {
       msg: {
         to_user_id: toUserId,
-        client_id: `wab-${randomUUID().slice(0, 8)}`,
+        client_id: clientId,
         message_type: MessageType.BOT,
         message_state: MessageState.FINISH,
         context_token: contextToken,
@@ -104,11 +110,13 @@ export async function cancelTyping(token, toUserId, contextToken, typingTicket) 
  * @param {object} imageRef - CDN 引用参数（从上传流程获得）
  */
 export async function sendImage(token, toUserId, contextToken, imageRef) {
+  // client_id 在重试循环外生成：第一次其实已送达、只是响应 5xx 或断开时，重试带同一个 ID，服务端可以去重
+  const clientId = newClientId();
   return withRetry(async () => {
     const resp = await iLinkPost("/ilink/bot/sendmessage", {
       msg: {
         to_user_id: toUserId,
-        client_id: `wab-${randomUUID().slice(0, 8)}`,
+        client_id: clientId,
         message_type: MessageType.BOT,
         message_state: MessageState.FINISH,
         context_token: contextToken,
@@ -133,11 +141,13 @@ export async function sendImage(token, toUserId, contextToken, imageRef) {
  * 发送文件消息
  */
 export async function sendFile(token, toUserId, contextToken, fileRef) {
+  // client_id 在重试循环外生成：第一次其实已送达、只是响应 5xx 或断开时，重试带同一个 ID，服务端可以去重
+  const clientId = newClientId();
   return withRetry(async () => {
     const resp = await iLinkPost("/ilink/bot/sendmessage", {
       msg: {
         to_user_id: toUserId,
-        client_id: `wab-${randomUUID().slice(0, 8)}`,
+        client_id: clientId,
         message_type: MessageType.BOT,
         message_state: MessageState.FINISH,
         context_token: contextToken,

@@ -82,3 +82,28 @@ test("bootstrap creates a private starter config without inventing a user ID", (
     rmSync(root, { recursive: true, force: true });
   }
 });
+
+// PR #14 疑似 bug 第 12 条：check / start 读配置时就要指出限流参数写错，不能带着 NaN 启动。
+test("runtime validation rejects non-numeric, zero, or negative rate-limit settings", async () => {
+  const { validateResolvedEnv } = await import("../config.js");
+  const root = tempDirectory();
+  try {
+    const base = { DEFAULT_BACKEND: "claude", CC_CWD: root, WECHAT_ALLOWED_USER_IDS: '["trusted-user"]' };
+    const paths = (env) => validateResolvedEnv(env, { backend: "claude" }).map((i) => i.path);
+    assert.deepEqual(paths({ ...base, RATE_LIMIT_MAX_REQUESTS: "10", RATE_LIMIT_WINDOW_MS: "60000" }), []);
+    for (const bad of ["60s", "0", "-5", "1.5", "NaN", "abc"]) {
+      assert.ok(paths({ ...base, RATE_LIMIT_WINDOW_MS: bad }).includes("RATE_LIMIT_WINDOW_MS"), `window ${bad}`);
+      assert.ok(paths({ ...base, RATE_LIMIT_MAX_REQUESTS: bad }).includes("RATE_LIMIT_MAX_REQUESTS"), `max ${bad}`);
+    }
+
+    const configPath = join(root, "config.json");
+    const config = createBootstrapConfig("claude");
+    config.shared.cwd = root;
+    config.shared.allowedUserIds = ["trusted-user"];
+    config.shared.rateLimitWindowMs = "60s";
+    writeFileSync(configPath, `${JSON.stringify(config)}\n`, { mode: 0o600 });
+    assert.throws(() => loadRuntimeConfig({ backend: "claude", configPath }), /RATE_LIMIT_WINDOW_MS.*shared\.rateLimitWindowMs/s);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
