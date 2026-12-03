@@ -182,15 +182,6 @@ test("back-to-back tasks for one chat get distinct ids and the newest is the act
   assert.equal(failed.error_code, "EXECUTOR_ERROR");
 });
 
-test("cleanup: remove the temporary databases", () => {
-  if (!dbRoot) return;
-  try {
-    rmSync(dbRoot, { recursive: true, force: true });
-  } catch {
-    // Windows 上 SQLite 仍持有文件句柄时删不掉，留给系统临时目录清理
-  }
-});
-
 // PR #14 疑似 bug 第 6 条：已取消 / 已完成的任务不能被后来的 started / approved / completed / failed 改回去。
 test("a cancelled or completed task stays that way; a tool rejection can still be followed by completion", async () => {
   if (!(await load())) return;
@@ -225,4 +216,13 @@ test("a cancelled or completed task stays that way; a tool rejection can still b
   tasks.markTaskApproved(rejectedThenOk, "Read");
   tasks.completeTask(rejectedThenOk, "ok");
   assert.equal(status(rejectedThenOk), "completed");
+});
+
+test("cleanup: remove the temporary databases", () => {
+  if (!dbRoot) return;
+  try {
+    rmSync(dbRoot, { recursive: true, force: true });
+  } catch {
+    // Windows 上 SQLite 仍持有文件句柄时删不掉，留给系统临时目录清理
+  }
 });
