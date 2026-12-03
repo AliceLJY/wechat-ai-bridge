@@ -11,7 +11,8 @@ import * as PI from "../pending-interactions.js";
 const test = (name, fn) => nodeTest(name, { timeout: 5000 }, fn);
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
-const bridgeSource = readFileSync(join(root, "bridge.js"), "utf8");
+// Windows 的 CI 检出时会把换行转成 CRLF；统一成 LF，按 "\n}\n" 找函数结尾才在两个系统上一致
+const bridgeSource = readFileSync(join(root, "bridge.js"), "utf8").replace(/\r\n/g, "\n");
 
 function functionBody(source, signature, endMarker) {
   const start = source.indexOf(signature);
