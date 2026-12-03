@@ -11,7 +11,12 @@
 //
 // 几条不变量：
 //   1. 选项类挂起项的回复永远不会被解释成工具审批：审批消息发出前已挂着的选项被暂停；
-//      审批期间新来的选项不发给用户，等审批结束再发；审批只接受在审批消息发出之后到达的回复。
+//      审批期间新来的选项不发给用户，等审批结束再发；只有当前挂起项是审批时，回复才会被当成审批决定。
+//      真正起保护作用的是：①挂起项要等审批消息发送成功（notify 返回）后才切成审批；②入站消息按顺序逐条处理。
+//      另有一层「到达序号」判断（route 里的 acceptAfterSeq），在 bridge 当前的调用路径上永远不会命中——
+//      文本消息从 stamp() 到 route() 之间没有 await，monitor 又逐条 await onMessage。它是防御性的：
+//      将来如果在 stamp 和 route 之间出现异步间隙，才会把「审批切换之前到达、之后才路由」的回复挡掉。
+//      仍然存在的窗口：用户在审批消息到手机之前发出、桥在审批消息发出之后才开始处理的回复，会被当成审批决定。
 //   2. 被审批顶掉的选项不会悄悄消失：审批结束后重新发出，并说明审批是处理了还是超时了。
 //   3. 发给用户的「挂起提示」（审批消息、选项消息、恢复消息）按对话串行发送，
 //      所以不会出现「先看到审批、再看到问题、回问题的数字被当成审批」的交错。
@@ -115,7 +120,7 @@ export function createPendingInteractions(options = {}) {
     return run;
   }
 
-  /** 入站消息到达时调用（同步、在任何 await 之前），返回到达序号 */
+  /** 入站消息开始处理时调用（同步、在任何 await 之前），返回到达序号；用途见文件头不变量 1（防御性判断） */
   function stamp() {
     seq += 1;
     return seq;
@@ -318,7 +323,8 @@ export function createPendingInteractions(options = {}) {
     const item = st.active;
 
     if (item.type === "permission") {
-      // 只接受审批消息发出之后到达的回复
+      // 防御性判断：审批切换之前取号、之后才路由的回复不算审批。bridge 当前路径上 stamp 与 route 之间
+      // 没有 await，这里不会命中；真正的保护是「发送成功后才切成审批」加处理顺序（见文件头不变量 1）
       if (msgSeq <= item.acceptAfterSeq) return { kind: "none" };
       settle(chatId, item.entry, parsePermissionReply(text));
       return { kind: "approval" };

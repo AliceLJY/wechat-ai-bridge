@@ -902,7 +902,8 @@ async function onMessage(msg) {
   const contextToken = msg.context_token;
   const chatId = userIdToNumeric(userId);
   const ctx = { userId, contextToken, chatId };
-  // 到达序号：在任何 await 之前取，审批只认审批消息发出之后到达的回复
+  // 到达序号：在任何 await 之前取。文本消息从这里到 route() 之间没有 await，所以序号判断在当前路径上不会命中，
+  // 是为将来出现异步间隙准备的防御；真正的保护是「审批消息发送成功后挂起项才切成审批」加消息逐条处理（见 pending-interactions.js 文件头）
   const arrivalSeq = pendingInteractions.stamp();
 
   const text = extractText(msg);

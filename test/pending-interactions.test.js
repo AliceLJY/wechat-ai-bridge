@@ -221,7 +221,7 @@ test("选择列表挂起期间命令同样照常执行（reset 清掉，keep 保
 
 // ── 问题二：问题挂起后来审批 ──
 
-test("问题挂起后来审批：审批消息带说明，问题暂停；审批消息之前到达的「1」不算审批", async () => {
+test("问题挂起后来审批：审批消息带说明，问题暂停；防御性判断：审批切换前取号、切换后才路由的「1」不算审批（bridge 当前路径不会出现这种先后）", async () => {
   const { pi, sent, notify } = setup();
   await pi.offer(CHAT, question(notify));
 
@@ -421,7 +421,7 @@ test("同一对话同时来两条审批：一次只展示一条，答完第一�
   assert.equal(await b, "deny");
 });
 
-test("连续两条审批：第二条审批消息发出之前到达的重复「1」不算第二条的批准", async () => {
+test("连续两条审批：防御性判断：第二条审批切换前取号、切换后才路由的重复「1」不算批准（bridge 当前路径不会出现这种先后）", async () => {
   const { pi, sent, notify } = setup();
   const a = pi.requestPermission(CHAT, permission(notify, "Bash"));
   await pi.idle(CHAT);
