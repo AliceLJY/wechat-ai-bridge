@@ -330,3 +330,16 @@ test("file reference protection wraps bare names but leaves code spans and fence
   assert.equal(protectFileReferences("unbalanced ` tick.py"), "unbalanced ` `tick.py`");
   for (const empty of ["", null, undefined]) assert.equal(protectFileReferences(empty), empty);
 });
+
+test("file reference protection leaves URLs intact even when their path ends in a protected extension", () => {
+  for (const url of [
+    "https://github.com/AliceLJY/wechat-ai-bridge/blob/main/README.md",
+    "https://x.com/a/setup.py",
+    "http://example.io/install.sh",
+    "https://example.com/docs/guide.md#install",
+  ]) {
+    assert.equal(protectFileReferences(url), url);
+    assert.equal(protectFileReferences(`看这里 ${url} 然后跑 setup.py`), `看这里 ${url} 然后跑 \`setup.py\``);
+  }
+  assert.equal(protectFileReferences("open README.md or https://x.com/a/setup.py"), "open `README.md` or https://x.com/a/setup.py");
+});
