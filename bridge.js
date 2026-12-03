@@ -37,6 +37,7 @@ import { createRateLimiter } from "./rate-limiter.js";
 import { createDirManager, switchChatDirectory } from "./dir-manager.js";
 import { createIdleMonitor } from "./idle-monitor.js";
 import { protectFileReferences } from "./file-ref-protect.js";
+import { parsePermissionReply } from "./approval-reply.js";
 import { createMonitor } from "./weixin/monitor.js";
 import { sendText, sendLongText, sendImage, sendFile } from "./weixin/send.js";
 import { ItemType } from "./weixin/types.js";
@@ -291,15 +292,15 @@ function createPermissionHandler(ctx, taskId) {
         type: "permission",
         resolve: (userInput) => {
           clearTimeout(timeout);
-          const num = parseInt(userInput.trim());
-          if (num === 1) {
+          const choice = parsePermissionReply(userInput);
+          if (choice === "allow") {
             if (taskId) markTaskApproved(taskId, toolName);
             promiseResolve({ behavior: "allow", toolUseID: sdkOptions.toolUseID });
-          } else if (num === 3) {
+          } else if (choice === "always") {
             state.alwaysAllowed.add(toolName);
             if (taskId) markTaskApproved(taskId, toolName);
             promiseResolve({ behavior: "allow", updatedPermissions: sdkOptions.suggestions || [], toolUseID: sdkOptions.toolUseID });
-          } else if (num === 4) {
+          } else if (choice === "yolo") {
             state.yolo = true;
             if (taskId) markTaskApproved(taskId, toolName);
             promiseResolve({ behavior: "allow", toolUseID: sdkOptions.toolUseID });
@@ -926,9 +927,10 @@ async function onMessage(msg) {
     pendingInteractions.delete(chatId);
 
     if (pending.type === "permission") {
-      // 工具审批：resolve Promise
+      // 工具审批：resolve Promise（只认整条 1–4，其余当拒绝）
       pending.resolve(text);
-      return;
+      // /cancel：审批已按拒绝结束，再往下交给命令处理，真正中断任务
+      if (parsePermissionReply(text) !== "cancel") return;
     }
 
     if (pending.type === "quick_reply" || pending.type === "question") {
