@@ -41,8 +41,9 @@ export function protectFileReferences(text) {
   // 按代码块和行内代码切分，只处理纯文本段
   const segments = [];
   let cursor = 0;
-  // 匹配三反引号代码块 和 单反引号行内代码
-  const codePattern = /```[\s\S]*?```|`[^`\n]+`/g;
+  // 匹配三反引号代码块、单反引号行内代码，以及 http(s) URL（URL 原样保留，否则 github.com/…/README.md 会被拆开）。
+  // URL 只吃可见 ASCII（不含反引号和尖括号）：遇到中文或全角标点就结束，后面的文件名照旧保护。
+  const codePattern = /```[\s\S]*?```|`[^`\n]+`|https?:\/\/[!-;=?-_a-~]+/g;
   let match;
 
   while ((match = codePattern.exec(text)) !== null) {

@@ -166,6 +166,11 @@ const lastSessionList = new Map(); // chatId -> [{session_id, ...}] — /session
 
 // ── 工具函数 ──
 
+/** /resume 参数：整段是数字才当序号，否则返回 null 当会话 ID（parseInt 会把 "3f2a…"、"01a2…" 读成 3、1） */
+function parseResumeIndex(arg) {
+  return /^\d+$/.test(arg) ? Number(arg) : null;
+}
+
 /** 微信用户 ID → 数字 chatId（sessions.db 用 INTEGER） */
 function userIdToNumeric(userId) {
   let hash = 0;
@@ -317,24 +322,32 @@ async function processPrompt(ctx, prompt) {
   const backendName = getBackendName(chatId);
   const verboseLevel = verboseSettings.get(chatId) ?? DEFAULT_VERBOSE;
   const progress = createProgressTracker(WECHAT_BOT_TOKEN, ctx.userId, ctx.contextToken, verboseLevel, adapter.label);
-  const taskId = createTask({
-    chatId,
-    backend: backendName,
-    executor: executor.name,
-    capability: "ai_turn",
-    action: "stream_query",
-    promptSummary: summarizeText(prompt, 120),
-  });
+  let taskId = null;
   let taskFinalized = false;
 
   function finalizeSuccess(summary = "") {
     if (!taskFinalized) { completeTask(taskId, summary); taskFinalized = true; }
   }
   function finalizeFailure(summary = "", errorCode = "RESULT_ERROR") {
-    if (!taskFinalized) { failTask(taskId, summary, errorCode); taskFinalized = true; }
+    if (taskFinalized || !taskId) return;
+    // 在 catch 里也会被调用：标失败本身出错（如 SQLite 故障）只记日志，不能再抛出去
+    try {
+      failTask(taskId, summary, errorCode);
+      taskFinalized = true;
+    } catch (err) {
+      console.error(`[task] 标记任务失败时出错 (${taskId}): ${err.message}`);
+    }
   }
 
   try {
+    taskId = createTask({
+      chatId,
+      backend: backendName,
+      executor: executor.name,
+      capability: "ai_turn",
+      action: "stream_query",
+      promptSummary: summarizeText(prompt, 120),
+    });
     markTaskStarted(taskId);
     idleMonitor.startProcessing(chatId);
     await progress.start();
@@ -645,10 +658,10 @@ async function handleCommand(ctx, text) {
       const adapter = getAdapter(chatId);
       let sessionId = args.trim();
       // 支持序号：/resume 3 → 从上次 /sessions 列表取第3条
-      const num = parseInt(sessionId, 10);
-      if (!isNaN(num) && num >= 1) {
+      const num = parseResumeIndex(sessionId);
+      if (num !== null) {
         const cached = lastSessionList.get(chatId);
-        if (cached && num <= cached.length) {
+        if (cached && num >= 1 && num <= cached.length) {
           sessionId = cached[num - 1].session_id;
         } else {
           await sendText(WECHAT_BOT_TOKEN, ctx.userId, `序号 ${num} 无效，请先 /sessions 查看列表。`, ctx.contextToken);
