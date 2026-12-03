@@ -1,7 +1,7 @@
 // 挂起项状态流转的行为测试（pending-interactions.js）。
 // 不加载 bridge.js、不联网：notify 是记录消息的替身，定时器可手动触发。
 import assert from "node:assert/strict";
-import test from "node:test";
+import nodeTest from "node:test";
 import {
   REGISTERED_COMMANDS,
   TEXT,
@@ -11,6 +11,10 @@ import {
 } from "../pending-interactions.js";
 
 const CHAT = 42;
+
+// 状态机出错时 await 可能永远等不到结果（例如审批期间问题被直接发出、审批再也不会结束）；
+// 每条用例加超时，让它以失败结束而不是让整个测试进程挂住
+const test = (name, fn) => nodeTest(name, { timeout: 5000 }, fn);
 const TIMEOUT_MS = 5 * 60 * 1000;
 
 function fakeTimers() {
@@ -242,8 +246,7 @@ test("问题挂起后来审批：审批消息带说明，问题暂停；审批�
 
   // 被顶掉的问题重新发出，还能按编号回答
   await pi.idle(CHAT);
-  assert.ok(sent.at(-1).startsWith(TEXT.restoredAfterDeny));
-  assert.ok(sent.at(-1).includes("选哪个颜色"));
+  assert.equal(sent.at(-1), TEXT.restoredAfterDeny + sent[0], "重发的问题文本与编号逐字不变");
   assert.deepEqual(pi.route(CHAT, "1", pi.stamp()), { kind: "answer", prompt: "红色" });
 });
 
@@ -280,7 +283,7 @@ test("审批挂起后来问题：问题先不发，审批结束后再发；回�
   assert.equal(await decision, "allow");
   await pi.idle(CHAT);
   assert.equal(sent.length, 2);
-  assert.ok(sent[1].startsWith(TEXT.restoredAfterAllow));
+  assert.equal(sent[1], TEXT.restoredAfterAllow + question(notify).text, "重发的问题文本与编号逐字不变");
   assert.deepEqual(pi.route(CHAT, "1", pi.stamp()), { kind: "answer", prompt: "红色" });
 });
 
@@ -376,7 +379,7 @@ test("审批超时：按 timeout 结束，被暂停的问题重新发出并说�
   timers.fireAll();
   assert.equal(await decision, "timeout");
   await pi.idle(CHAT);
-  assert.ok(sent.at(-1).startsWith(TEXT.restoredAfterTimeout));
+  assert.equal(sent.at(-1), TEXT.restoredAfterTimeout + sent[0], "重发的问题文本与编号逐字不变");
   assert.equal(pi.snapshot(CHAT).active, "question");
   // 超时之后的「1」回答问题，不会再碰审批
   assert.deepEqual(pi.route(CHAT, "1", pi.stamp()), { kind: "answer", prompt: "红色" });
