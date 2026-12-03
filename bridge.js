@@ -453,7 +453,8 @@ async function processPrompt(ctx, prompt) {
         }
       }
     } catch (err) {
-      const streamResult = streamErrorResult(err);
+      // 只有本轮中断信号真的触发（/cancel、空闲超时、进程退出）才算取消；错误消息里带 "aborted" 不算
+      const streamResult = streamErrorResult(err, { aborted: abortController.signal.aborted });
       resultText = streamResult.text;
       resultSuccess = streamResult.success;
       resultCancelled = streamResult.cancelled;

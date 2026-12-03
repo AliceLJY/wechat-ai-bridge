@@ -3,10 +3,14 @@
 /**
  * 流式执行抛出的错误 → 本轮结果
  * 中断（/cancel、空闲超时）记为 cancelled：用户已经收到「已发送中断信号」或超时提示，不再算成功、也不再补一句「无输出」
+ * 是否中断只看本轮中断信号有没有触发（调用方传 abortController.signal.aborted），不看错误消息：
+ * 后端因超时、断连等抛出的 "...aborted..." 错误不是用户中断，要按失败处理、让用户看到错误。
+ * @param {unknown} err
+ * @param {{ aborted?: boolean }} [opts]
  * @returns {{ text: string, success: boolean, cancelled: boolean }}
  */
-export function streamErrorResult(err) {
-  if (err?.name === "AbortError" || err?.message?.includes("aborted")) {
+export function streamErrorResult(err, { aborted = false } = {}) {
+  if (aborted) {
     return { text: "", success: true, cancelled: true };
   }
   return { text: `SDK 错误: ${err?.message}`, success: false, cancelled: false };
