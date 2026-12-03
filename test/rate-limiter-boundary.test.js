@@ -90,3 +90,28 @@ test("a clock that jumps backwards does not unlock a blocked chat", () => {
     assert.equal(limiter.isAllowed("u"), false);
   });
 });
+
+// PR #14 疑似 bug 第 12 条：限流参数写错（非数字、0、负数）时要在启动前报错，而不是变成 NaN 让 chat 永久被限。
+test("createRateLimiter rejects NaN, zero, negative, or non-integer settings instead of locking chats forever", () => {
+  for (const bad of [NaN, 0, -1, Infinity, 1.5, "10", null]) {
+    assert.throws(() => createRateLimiter({ maxRequests: bad, windowMs: 1000 }), /maxRequests/, `maxRequests=${String(bad)}`);
+    assert.throws(() => createRateLimiter({ maxRequests: 3, windowMs: bad }), /windowMs/, `windowMs=${String(bad)}`);
+  }
+  // 不传就用默认值
+  assert.deepEqual(createRateLimiter().stats("u"), { used: 0, max: 10, windowMs: 60000 });
+});
+
+test("a typo in rateLimitWindowMs no longer leaves a chat blocked forever with a 'NaNs' hint", () => {
+  withClock(1_000_000, ({ advance }) => {
+    let limiter;
+    try {
+      limiter = createRateLimiter({ maxRequests: 2, windowMs: Number("60s") });
+    } catch {
+      return; // 修好后：启动时就报错，走不到这里
+    }
+    limiter.isAllowed("u");
+    limiter.isAllowed("u");
+    advance(24 * 3600 * 1000);
+    assert.equal(limiter.isAllowed("u"), true, `still blocked a day later; hint would say ${Math.ceil(limiter.retryAfterMs("u") / 1000)}s`);
+  });
+});

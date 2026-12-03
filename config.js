@@ -284,6 +284,11 @@ export function validateResolvedEnv(env, options = {}) {
   if (env.DEFAULT_VERBOSE_LEVEL != null && String(env.DEFAULT_VERBOSE_LEVEL).trim() !== "" && (verbose == null || verbose < 0 || verbose > 2)) {
     pushIssue(issues, "DEFAULT_VERBOSE_LEVEL", "must be an integer between 0 and 2.");
   }
+  for (const [key, configKey] of [["RATE_LIMIT_MAX_REQUESTS", "shared.rateLimitMaxRequests"], ["RATE_LIMIT_WINDOW_MS", "shared.rateLimitWindowMs"]]) {
+    if (env[key] == null || String(env[key]).trim() === "") continue;
+    const n = parseInteger(env[key]);
+    if (n == null || n <= 0) pushIssue(issues, key, `must be a positive integer (set via ${configKey}).`);
+  }
   if (isNonEmptyString(env.BRIDGE_EXECUTOR) && !AVAILABLE_EXECUTORS.includes(String(env.BRIDGE_EXECUTOR).trim().toLowerCase())) {
     pushIssue(issues, "BRIDGE_EXECUTOR", `must be one of: ${AVAILABLE_EXECUTORS.join(", ")}.`);
   }

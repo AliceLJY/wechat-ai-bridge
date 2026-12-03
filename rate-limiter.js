@@ -7,6 +7,14 @@ export function createRateLimiter(options = {}) {
     windowMs = 60000,
   } = options;
 
+  // 参数写错（如 rateLimitWindowMs 写成 "60s" 变成 NaN）时直接报错：否则条目永不过期，chat 发满后永久被限
+  if (!Number.isInteger(maxRequests) || maxRequests <= 0) {
+    throw new Error(`rate limiter maxRequests must be a positive integer, got ${String(maxRequests)}`);
+  }
+  if (!Number.isInteger(windowMs) || windowMs <= 0) {
+    throw new Error(`rate limiter windowMs must be a positive integer (milliseconds), got ${String(windowMs)}`);
+  }
+
   // chatId -> timestamp[]
   const windows = new Map();
 
