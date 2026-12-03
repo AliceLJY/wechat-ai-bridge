@@ -38,7 +38,7 @@ import { createRateLimiter } from "./rate-limiter.js";
 import { createDirManager, switchChatDirectory } from "./dir-manager.js";
 import { createIdleMonitor } from "./idle-monitor.js";
 import { protectFileReferences } from "./file-ref-protect.js";
-import { parsePermissionReply } from "./approval-reply.js";
+import { createPendingInteractions, TEXT as PENDING_TEXT } from "./pending-interactions.js";
 import { streamErrorResult, finalOutcome } from "./turn-outcome.js";
 import { createMonitor } from "./weixin/monitor.js";
 import { sendText, sendLongText, sendImage, sendFile } from "./weixin/send.js";
@@ -161,7 +161,8 @@ const executor = createExecutor(EXECUTOR_MODE, { resolveBackend });
 
 // ── 内存状态 ──
 const verboseSettings = new Map();
-const pendingInteractions = new Map(); // chatId -> { type, resolve, options?, cleanup? }
+// 挂起项（工具审批 / 问题选项 / 快捷回复 / 选择列表）的状态机，见 pending-interactions.js
+const pendingInteractions = createPendingInteractions();
 const chatPermState = new Map();
 const chatAbortControllers = new Map();
 const activeChatContexts = new Map(); // chatId -> ctx（当前处理中的 ctx，供超时回调通知用户）
@@ -260,7 +261,7 @@ function formatToolInput(toolName, input) {
   return json.length > 300 ? json.slice(0, 300) + "..." : json;
 }
 
-function createPermissionHandler(ctx, taskId) {
+function createPermissionHandler(ctx, taskId, turnSignal) {
   const chatId = ctx.chatId;
 
   return async (toolName, input, sdkOptions) => {
@@ -281,39 +282,38 @@ function createPermissionHandler(ctx, taskId) {
     if (taskId) setTaskApprovalRequired(taskId, toolName);
 
     const text = `🔒 工具审批\n\n工具: ${toolName}${reason}\n${display}\n\n请回复数字:\n1. 允许\n2. 拒绝\n3. 始终允许 "${toolName}"\n4. YOLO（全部允许）`;
-    await sendText(WECHAT_BOT_TOKEN, ctx.userId, text, ctx.contextToken);
 
-    return new Promise((promiseResolve) => {
-      const timeout = setTimeout(() => {
-        pendingInteractions.delete(chatId);
-        if (taskId) markTaskRejected(taskId, toolName);
-        promiseResolve({ behavior: "deny", message: "审批超时（5分钟）", toolUseID: sdkOptions.toolUseID });
-      }, 5 * 60 * 1000);
-
-      pendingInteractions.set(chatId, {
-        type: "permission",
-        resolve: (userInput) => {
-          clearTimeout(timeout);
-          const choice = parsePermissionReply(userInput);
-          if (choice === "allow") {
-            if (taskId) markTaskApproved(taskId, toolName);
-            promiseResolve({ behavior: "allow", toolUseID: sdkOptions.toolUseID });
-          } else if (choice === "always") {
-            state.alwaysAllowed.add(toolName);
-            if (taskId) markTaskApproved(taskId, toolName);
-            promiseResolve({ behavior: "allow", updatedPermissions: sdkOptions.suggestions || [], toolUseID: sdkOptions.toolUseID });
-          } else if (choice === "yolo") {
-            state.yolo = true;
-            if (taskId) markTaskApproved(taskId, toolName);
-            promiseResolve({ behavior: "allow", toolUseID: sdkOptions.toolUseID });
-          } else {
-            if (taskId) markTaskRejected(taskId, toolName);
-            promiseResolve({ behavior: "deny", message: "用户拒绝", toolUseID: sdkOptions.toolUseID });
-          }
-        },
-        cleanup: () => clearTimeout(timeout),
-      });
+    // 同一对话的审批排队、一次展示一条；已挂着的问题选项先暂停，审批只认审批消息发出之后到达的回复
+    const choice = await pendingInteractions.requestPermission(chatId, {
+      text,
+      notify: (message) => sendText(WECHAT_BOT_TOKEN, ctx.userId, message, ctx.contextToken),
+      timeoutMs: 5 * 60 * 1000,
+      // 排队期间前一条选了 YOLO / 始终允许，轮到这条时直接放行，不再打扰用户
+      precheck: () => (state.yolo ? "allow" : state.alwaysAllowed.has(toolName) ? "always" : null),
+      signals: [sdkOptions.signal, turnSignal],
     });
+
+    if (choice === "timeout") {
+      if (taskId) markTaskRejected(taskId, toolName);
+      return { behavior: "deny", message: "审批超时（5分钟）", toolUseID: sdkOptions.toolUseID };
+    }
+    if (choice === "allow") {
+      if (taskId) markTaskApproved(taskId, toolName);
+      return { behavior: "allow", toolUseID: sdkOptions.toolUseID };
+    }
+    if (choice === "always") {
+      state.alwaysAllowed.add(toolName);
+      if (taskId) markTaskApproved(taskId, toolName);
+      return { behavior: "allow", updatedPermissions: sdkOptions.suggestions || [], toolUseID: sdkOptions.toolUseID };
+    }
+    if (choice === "yolo") {
+      state.yolo = true;
+      if (taskId) markTaskApproved(taskId, toolName);
+      return { behavior: "allow", toolUseID: sdkOptions.toolUseID };
+    }
+    // "deny" / "cancel"（/cancel：审批按拒绝结束，命令随后中断任务）
+    if (taskId) markTaskRejected(taskId, toolName);
+    return { behavior: "deny", message: "用户拒绝", toolUseID: sdkOptions.toolUseID };
   };
 }
 
@@ -394,7 +394,7 @@ async function processPrompt(ctx, prompt) {
     };
 
     if (backendName === "claude") {
-      streamOverrides.requestPermission = createPermissionHandler(ctx, taskId);
+      streamOverrides.requestPermission = createPermissionHandler(ctx, taskId, abortController.signal);
     }
 
     try {
@@ -418,10 +418,11 @@ async function processPrompt(ctx, prompt) {
             if (opt.description) qText += `\n   ${opt.description}`;
           }
           qText += "\n\n请回复对应数字：";
-          await sendText(WECHAT_BOT_TOKEN, ctx.userId, qText, ctx.contextToken);
-
-          pendingInteractions.set(chatId, {
+          // 审批进行中时先不发，等审批结束再发（避免回问题的数字被当成审批）
+          await pendingInteractions.offer(chatId, {
             type: "question",
+            text: qText,
+            notify: (message) => sendText(WECHAT_BOT_TOKEN, ctx.userId, message, ctx.contextToken),
             options: event.options.map(o => o.label),
           });
         }
@@ -570,8 +571,12 @@ async function processPrompt(ctx, prompt) {
       const replies = detectQuickReplies(resultText);
       if (replies) {
         const replyText = replies.map((r, i) => `${i + 1}. ${r}`).join("\n");
-        await weSendLong(ctx.userId, `${resultText}\n\n快捷回复：\n${replyText}`, ctx.contextToken);
-        pendingInteractions.set(chatId, { type: "quick_reply", options: replies });
+        await pendingInteractions.offer(chatId, {
+          type: "quick_reply",
+          text: `${resultText}\n\n快捷回复：\n${replyText}`,
+          notify: (message) => weSendLong(ctx.userId, message, ctx.contextToken),
+          options: replies,
+        });
       } else {
         await weSendLong(ctx.userId, resultText, ctx.contextToken);
       }
@@ -754,9 +759,10 @@ async function handleCommand(ctx, text) {
         }
         const lines = models.map((m, i) => `${i + 1}. ${m.label || m.id}`);
         lines.push(`${models.length + 1}. 恢复默认`);
-        await sendText(WECHAT_BOT_TOKEN, ctx.userId, `选择模型:\n${lines.join("\n")}`, ctx.contextToken);
-        pendingInteractions.set(chatId, {
+        await pendingInteractions.offer(chatId, {
           type: "model_select",
+          text: `选择模型:\n${lines.join("\n")}`,
+          notify: (message) => sendText(WECHAT_BOT_TOKEN, ctx.userId, message, ctx.contextToken),
           resolve: async (input) => {
             const num = parseInt(input.trim());
             if (num === models.length + 1) {
@@ -787,9 +793,10 @@ async function handleCommand(ctx, text) {
         }
         const lines = levels.map((e, i) => `${i + 1}. ${e.label}`);
         lines.push(`${levels.length + 1}. 恢复默认`);
-        await sendText(WECHAT_BOT_TOKEN, ctx.userId, `选择思考深度:\n${lines.join("\n")}`, ctx.contextToken);
-        pendingInteractions.set(chatId, {
+        await pendingInteractions.offer(chatId, {
           type: "effort_select",
+          text: `选择思考深度:\n${lines.join("\n")}`,
+          notify: (message) => sendText(WECHAT_BOT_TOKEN, ctx.userId, message, ctx.contextToken),
           resolve: async (input) => {
             const num = parseInt(input.trim());
             if (num === levels.length + 1) {
@@ -873,6 +880,8 @@ async function onMessage(msg) {
   const contextToken = msg.context_token;
   const chatId = userIdToNumeric(userId);
   const ctx = { userId, contextToken, chatId };
+  // 到达序号：在任何 await 之前取，审批只认审批消息发出之后到达的回复
+  const arrivalSeq = pendingInteractions.stamp();
 
   const text = extractText(msg);
 
@@ -932,34 +941,34 @@ async function onMessage(msg) {
     return;
   }
 
-  // 检查待处理交互
-  const pending = pendingInteractions.get(chatId);
-  if (pending) {
-    pendingInteractions.delete(chatId);
-
-    if (pending.type === "permission") {
-      // 工具审批：resolve Promise（只认整条 1–4，其余当拒绝）
-      pending.resolve(text);
-      // /cancel：审批已按拒绝结束，再往下交给命令处理，真正中断任务
-      if (parsePermissionReply(text) !== "cancel") return;
+  // 检查待处理交互（状态流转见 pending-interactions.js）
+  const routed = pendingInteractions.route(chatId, text, arrivalSeq);
+  if (routed.kind === "approval") return; // 工具审批：只认整条 1 / 3 / 4 放行，其余当拒绝
+  if (routed.kind === "answer") {
+    // 问题 / 快捷回复：整条恰好是编号才映射到选项文本，其余原样当回答
+    await submitAndWait(ctx, routed.prompt);
+    return;
+  }
+  if (routed.kind === "select") {
+    await routed.resolve(text);
+    return;
+  }
+  if (routed.kind === "blocked") {
+    await sendText(WECHAT_BOT_TOKEN, userId, PENDING_TEXT.selectBlocked, contextToken);
+    return;
+  }
+  if (routed.kind === "command") {
+    // 已注册命令在挂起期间照常执行；挂起项已按命令语义收尾
+    const notes = [];
+    if (routed.droppedChoices) notes.push(PENDING_TEXT.choicesDropped);
+    // /cancel 的审批收尾保持原样（按拒绝结束后执行取消），不额外提示
+    if (routed.deniedApprovals > 0 && routed.cmd !== "/cancel") notes.push(PENDING_TEXT.approvalsDenied);
+    if (notes.length) await sendText(WECHAT_BOT_TOKEN, userId, notes.join("\n"), contextToken);
+    await handleCommand(ctx, text);
+    if (routed.approvalStillPending) {
+      await sendText(WECHAT_BOT_TOKEN, userId, PENDING_TEXT.approvalStillPending, contextToken);
     }
-
-    if (pending.type === "quick_reply" || pending.type === "question") {
-      // 数字选择 → 映射到选项文本并提交
-      const num = parseInt(text.trim());
-      if (num >= 1 && num <= pending.options.length) {
-        await submitAndWait(ctx, pending.options[num - 1]);
-      } else {
-        // 不是有效数字 → 当普通消息
-        await submitAndWait(ctx, text);
-      }
-      return;
-    }
-
-    if (pending.type === "model_select" || pending.type === "effort_select") {
-      if (pending.resolve) await pending.resolve(text);
-      return;
-    }
+    return;
   }
 
   // 命令

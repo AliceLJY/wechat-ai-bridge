@@ -17,7 +17,7 @@ test("message authorization precedes media, interactions, commands, and AI submi
   for (const operation of [
     "extractText(msg)",
     "downloadImage(item)",
-    "pendingInteractions.get(chatId)",
+    "pendingInteractions.route(chatId",
     "handleCommand(ctx, text)",
     "submitAndWait(ctx, text)",
   ]) {
