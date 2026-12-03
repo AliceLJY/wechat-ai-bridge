@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { classifyError, withRetry } from "../send-retry.js";
-import { MAX_TEXT_LENGTH, sendLongText, sendText } from "../weixin/send.js";
+import { MAX_TEXT_LENGTH, sendFile, sendImage, sendLongText, sendText } from "../weixin/send.js";
 
 async function withInstantTimers(fn) {
   const realSetTimeout = globalThis.setTimeout;
@@ -195,4 +195,32 @@ test("sendLongText hard-cuts a single line with no breaks and closes an open cod
     assert.equal(firstFences % 2, 0, "first chunk must close its fence");
     assert.ok(chunks.every((c) => c.length <= MAX_TEXT_LENGTH + 4));
   });
+});
+
+// PR #14 疑似 bug 第 9 条：一条消息的几次重试要共用同一个 client_id，服务端才能去重；不同消息的 client_id 不同。
+test("retries of one message reuse the same client_id; separate messages get different ones", async () => {
+  await withInstantTimers(async () => {
+    await withFetch((call, n) => (n <= 2 ? new Response("busy", { status: 502 }) : jsonResponse(200, { ret: 0 })), async (calls) => {
+      await sendText("t", "friend@im.wechat", "hello", "c");
+      assert.equal(calls.length, 3);
+      const ids = calls.map((c) => c.body.msg.client_id);
+      assert.match(ids[0], /^wab-/);
+      assert.deepEqual(ids, [ids[0], ids[0], ids[0]], "all attempts of one message share a client_id");
+      await sendText("t", "friend@im.wechat", "second message", "c");
+      assert.notEqual(calls[3].body.msg.client_id, ids[0], "a new message gets a new client_id");
+    });
+  });
+});
+
+test("sendImage and sendFile also keep one client_id across their retries", async () => {
+  const ref = { encrypt_query_param: "q", aes_key: "0123456789abcdef", file_size: 3, file_name: "a.txt" };
+  for (const send of [sendImage, sendFile]) {
+    await withInstantTimers(async () => {
+      await withFetch((call, n) => (n === 1 ? new Response("busy", { status: 503 }) : jsonResponse(200, { ret: 0 })), async (calls) => {
+        await send("t", "friend@im.wechat", "c", ref);
+        assert.equal(calls.length, 2, send.name);
+        assert.equal(calls[0].body.msg.client_id, calls[1].body.msg.client_id, send.name);
+      });
+    });
+  }
 });
