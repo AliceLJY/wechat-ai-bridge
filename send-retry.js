@@ -4,11 +4,22 @@
 const MAX_RETRIES = 3;
 const BASE_DELAY_MS = 1000;
 const JITTER_MAX_MS = 500;
+// retry_after 上限（秒）：服务端或报错文本给出离谱的值时，不让这个 chat 一等就是几小时
+const MAX_RETRY_AFTER_SEC = 60;
+
+// 这几类是网络栈给的错误码（Node 的 ECONN*/EAI_AGAIN 等，Bun fetch 的 ConnectionRefused 等）
+const NETWORK_ERROR_CODES = new Set([
+  "ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN",
+  "EPIPE", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT",
+  "ConnectionRefused", "ConnectionClosed", "FailedToOpenSocket",
+]);
+// 这几类基本是代码 bug，重试也不会好
+const PROGRAMMING_ERROR_TYPES = [TypeError, ReferenceError, SyntaxError, RangeError];
 
 /**
  * 错误分类
  * @param {Error} error
- * @returns {'rate_limit'|'server_error'|'client_error'|'parse_error'|'network'}
+ * @returns {'rate_limit'|'server_error'|'client_error'|'parse_error'|'network'|'unknown'}
  */
 export function classifyError(error) {
   // GrammyError: { error_code, description, parameters }
@@ -20,7 +31,11 @@ export function classifyError(error) {
   if (/can't parse entities|parse entities|find end of the entity/i.test(desc)) return "parse_error";
   if (code >= 400) return "client_error";
   if (/ECONNRESET|ETIMEDOUT|ENOTFOUND|fetch failed|network|socket/i.test(desc)) return "network";
-  return "network"; // 默认当网络错误，可重试
+  if (NETWORK_ERROR_CODES.has(error?.code)) return "network";
+  // 抛出来的不是 Error 对象，或是 TypeError 这类代码 bug：不重试，原样抛出
+  if (error === null || typeof error !== "object") return "unknown";
+  if (PROGRAMMING_ERROR_TYPES.some((T) => error instanceof T)) return "unknown";
+  return "network"; // 其余 Error 默认当网络错误，可重试（各运行时网络错误的文案不统一）
 }
 
 /**
@@ -28,9 +43,15 @@ export function classifyError(error) {
  */
 function extractRetryAfter(error) {
   // Grammy: error.parameters?.retry_after
-  if (error?.parameters?.retry_after) return error.parameters.retry_after;
-  const match = String(error?.message || error?.description || "").match(/retry.after[:\s]+(\d+)/i);
-  return match ? Number(match[1]) : 0;
+  let seconds = 0;
+  if (error?.parameters?.retry_after) {
+    seconds = Number(error.parameters.retry_after);
+  } else {
+    const match = String(error?.message || error?.description || "").match(/retry.after[:\s]+(\d+)/i);
+    seconds = match ? Number(match[1]) : 0;
+  }
+  if (!Number.isFinite(seconds) || seconds <= 0) return 0;
+  return Math.min(seconds, MAX_RETRY_AFTER_SEC);
 }
 
 function shouldRetry(category) {

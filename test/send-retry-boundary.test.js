@@ -57,9 +57,10 @@ test("classifies status codes and messages the way the retry loop relies on", ()
   assert.equal(classifyError(httpError(401)), "client_error");
   assert.equal(classifyError(httpError(403)), "client_error");
   assert.equal(classifyError(new Error("fetch failed")), "network");
-  assert.equal(classifyError(undefined), "network");
-  assert.equal(classifyError(null), "network");
-  assert.equal(classifyError("plain string"), "network");
+  // PR #14 第 10 条：抛出来的不是 Error 对象（undefined、null、字符串）说明是代码问题，不当网络错误重试
+  assert.equal(classifyError(undefined), "unknown");
+  assert.equal(classifyError(null), "unknown");
+  assert.equal(classifyError("plain string"), "unknown");
 });
 
 test("retries are bounded: maxRetries+1 attempts, exponential backoff, then the last error is thrown", async () => {
@@ -223,4 +224,43 @@ test("sendImage and sendFile also keep one client_id across their retries", asyn
       });
     });
   }
+});
+
+// PR #14 疑似 bug 第 10 条：代码 bug（TypeError、ReferenceError 等）不重试；真正的网络错误照旧重试。
+test("programming errors are not retried, while real network failures from Node and Bun still are", async () => {
+  assert.equal(classifyError(new TypeError("Cannot read properties of undefined (reading 'x')")), "unknown");
+  assert.equal(classifyError(new ReferenceError("foo is not defined")), "unknown");
+  assert.equal(classifyError(new SyntaxError("Unexpected token < in JSON at position 0")), "unknown");
+  assert.equal(classifyError(new RangeError("Invalid array length")), "unknown");
+  assert.equal(classifyError(Object.assign(new TypeError("The \"url\" argument must be of type string"), { code: "ERR_INVALID_ARG_TYPE" })), "unknown");
+
+  assert.equal(classifyError(new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) })), "network");
+  assert.equal(classifyError(Object.assign(new Error("Unable to connect. Is the computer able to access the url?"), { code: "ConnectionRefused" })), "network");
+  assert.equal(classifyError(Object.assign(new Error("The socket connection was closed unexpectedly."), { code: "ECONNRESET" })), "network");
+  assert.equal(classifyError(new Error("something the stack did not label")), "network", "a plain Error with an unrecognised message keeps the old retryable default");
+
+  await withInstantTimers(async (delays) => {
+    let attempts = 0;
+    await assert.rejects(withRetry(async () => { attempts++; throw new TypeError("x is not a function"); }), TypeError);
+    assert.equal(attempts, 1);
+    assert.deepEqual(delays, []);
+  });
+});
+
+// PR #14 疑似 bug 第 10 条：retry_after 要封顶，服务端（或报错文本）给个离谱的数不能让这个 chat 卡上一天。
+test("retry_after is capped at 60 seconds, from parameters or message text, and junk values fall back to backoff", async () => {
+  await withInstantTimers(async (delays) => {
+    let attempts = 0;
+    const result = await withRetry(async () => {
+      attempts++;
+      if (attempts === 1) throw httpError(429, "Too Many Requests: retry after 99999");
+      if (attempts === 2) throw Object.assign(httpError(429), { parameters: { retry_after: 99999 } });
+      if (attempts === 3) throw Object.assign(httpError(429), { parameters: { retry_after: -5 } });
+      return "sent";
+    });
+    assert.equal(result, "sent");
+    assert.equal(delays[0], 60200);
+    assert.equal(delays[1], 60200);
+    assert.ok(delays[2] >= 4000 && delays[2] < 4500, `junk retry_after falls back to backoff, got ${delays[2]}`);
+  });
 });
