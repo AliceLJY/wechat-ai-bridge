@@ -343,3 +343,18 @@ test("file reference protection leaves URLs intact even when their path ends in 
   }
   assert.equal(protectFileReferences("open README.md or https://x.com/a/setup.py"), "open `README.md` or https://x.com/a/setup.py");
 });
+
+test("a URL ends at the first non-ASCII character, so file names after CJK text or punctuation are still protected", () => {
+  assert.equal(
+    protectFileReferences("https://github.com/a/b/README.md，然后看setup.py"),
+    "https://github.com/a/b/README.md，然后看`setup.py`",
+  );
+  assert.equal(
+    protectFileReferences("见 https://x.com/a/guide.md、setup.py"),
+    "见 https://x.com/a/guide.md、`setup.py`",
+  );
+  assert.equal(
+    protectFileReferences("（https://x.com/a/install.sh）再跑 main.py"),
+    "（https://x.com/a/install.sh）再跑 `main.py`",
+  );
+});
