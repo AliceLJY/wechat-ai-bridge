@@ -166,6 +166,11 @@ const lastSessionList = new Map(); // chatId -> [{session_id, ...}] — /session
 
 // ── 工具函数 ──
 
+/** /resume 参数：整段是数字才当序号，否则返回 null 当会话 ID（parseInt 会把 "3f2a…"、"01a2…" 读成 3、1） */
+function parseResumeIndex(arg) {
+  return /^\d+$/.test(arg) ? Number(arg) : null;
+}
+
 /** 微信用户 ID → 数字 chatId（sessions.db 用 INTEGER） */
 function userIdToNumeric(userId) {
   let hash = 0;
@@ -653,10 +658,10 @@ async function handleCommand(ctx, text) {
       const adapter = getAdapter(chatId);
       let sessionId = args.trim();
       // 支持序号：/resume 3 → 从上次 /sessions 列表取第3条
-      const num = parseInt(sessionId, 10);
-      if (!isNaN(num) && num >= 1) {
+      const num = parseResumeIndex(sessionId);
+      if (num !== null) {
         const cached = lastSessionList.get(chatId);
-        if (cached && num <= cached.length) {
+        if (cached && num >= 1 && num <= cached.length) {
           sessionId = cached[num - 1].session_id;
         } else {
           await sendText(WECHAT_BOT_TOKEN, ctx.userId, `序号 ${num} 无效，请先 /sessions 查看列表。`, ctx.contextToken);
