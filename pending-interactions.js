@@ -37,6 +37,18 @@ export function parseOptionReply(text, count) {
 }
 
 /**
+ * 斜杠命令的规范化解析：去掉首尾空白后，以 / 开头才算命令。返回 { cmd（小写）, args（单空格拼接） }，否则 null。
+ * commandEffect（判断挂起项怎么收尾）和 bridge.js handleCommand（执行命令）都用它，
+ * 保证「被当成命令」与「真的按命令执行」是同一份文本，不会出现挂起项被清掉、命令却没执行的情况。
+ */
+export function parseCommand(text) {
+  const trimmed = String(text ?? "").trim();
+  if (!trimmed.startsWith("/")) return null;
+  const parts = trimmed.split(/\s+/);
+  return { cmd: parts[0].toLowerCase(), args: parts.slice(1).join(" ").trim() };
+}
+
+/**
  * 斜杠命令在挂起期间的收尾方式。不是已注册命令返回 null。
  *   reset  —— 放弃当前对话上下文：结束所有挂起项（审批按拒绝，选项作废）后执行命令
  *             /cancel、/new、带参数的 /resume、带参数的 /backend
@@ -44,12 +56,11 @@ export function parseOptionReply(text, count) {
  *   keep   —— 只查看或改设置，不影响挂起项：其余已注册命令（含不带参数的 /resume、/backend，它们只打印用法/列表）
  */
 export function commandEffect(text) {
-  const trimmed = String(text ?? "").trim();
-  if (!trimmed.startsWith("/")) return null;
-  const parts = trimmed.split(/\s+/);
-  const cmd = parts[0].toLowerCase();
+  const parsed = parseCommand(text);
+  if (!parsed) return null;
+  const { cmd } = parsed;
   if (!REGISTERED_COMMANDS.includes(cmd)) return null;
-  const hasArgs = parts.slice(1).join(" ").trim().length > 0;
+  const hasArgs = parsed.args.length > 0;
   if (cmd === "/cancel" || cmd === "/new") return { cmd, effect: "reset" };
   if ((cmd === "/resume" || cmd === "/backend") && hasArgs) return { cmd, effect: "reset" };
   if ((cmd === "/model" || cmd === "/effort") && !hasArgs) return { cmd, effect: "select" };

@@ -38,7 +38,7 @@ import { createRateLimiter } from "./rate-limiter.js";
 import { createDirManager, switchChatDirectory } from "./dir-manager.js";
 import { createIdleMonitor } from "./idle-monitor.js";
 import { protectFileReferences } from "./file-ref-protect.js";
-import { createPendingInteractions, TEXT as PENDING_TEXT } from "./pending-interactions.js";
+import { createPendingInteractions, parseCommand, TEXT as PENDING_TEXT } from "./pending-interactions.js";
 import { streamErrorResult, finalOutcome } from "./turn-outcome.js";
 import { createMonitor } from "./weixin/monitor.js";
 import { sendText, sendLongText, sendImage, sendFile } from "./weixin/send.js";
@@ -614,9 +614,8 @@ async function submitAndWait(ctx, prompt) {
 // ── 命令处理 ──
 
 async function handleCommand(ctx, text) {
-  const parts = text.split(/\s+/);
-  const cmd = parts[0].toLowerCase();
-  const args = parts.slice(1).join(" ").trim();
+  // 与 route() 判断命令用同一份规范化文本（去掉首尾空白），「 /new」既被当成命令也真的执行
+  const { cmd, args } = parseCommand(text) || { cmd: "", args: "" };
   const chatId = ctx.chatId;
 
   switch (cmd) {
