@@ -272,17 +272,23 @@ export function createPendingInteractions(options = {}) {
    *                                               已注册命令：按命令执行（挂起项已按 effect 收尾）
    *   { kind: "blocked" }                        审批进行中收到会弹选择列表的命令：不执行，提示先回审批
    *   { kind: "none" }                           与挂起项无关，按原流程（命令或发给 AI）
+   *
+   * options.willApply({ cmd, args }) => boolean：reset 类命令会不会真的生效（例如 /backend 的名字是否可用、
+   *   /resume 的序号是否在列表里）。返回 false 时按 keep 处理，挂起项原样保留；不传则视为都会生效。
+   *   在作废挂起项之前同步判断，不会留下「挂起项已清、命令却失败」的中间状态。
    */
-  function route(chatId, text, msgSeq) {
+  function route(chatId, text, msgSeq, { willApply } = {}) {
     const st = chats.get(chatId);
     const eff = commandEffect(text);
 
     if (eff) {
-      const base = { kind: "command", cmd: eff.cmd, effect: eff.effect, deniedApprovals: 0, droppedChoices: false, approvalStillPending: false };
+      let effect = eff.effect;
+      if (effect === "reset" && willApply && !willApply(parseCommand(text))) effect = "keep";
+      const base = { kind: "command", cmd: eff.cmd, effect, deniedApprovals: 0, droppedChoices: false, approvalStillPending: false };
       if (!st || (!st.active && !st.suspended && st.permQueue.length === 0)) return base;
-      if (eff.effect === "reset") return { ...base, ...reset(chatId, text) };
+      if (effect === "reset") return { ...base, ...reset(chatId, text) };
       if (permissionPhase(st)) {
-        if (eff.effect === "select") return { kind: "blocked" };
+        if (effect === "select") return { kind: "blocked" };
         return { ...base, approvalStillPending: st.active?.type === "permission" };
       }
       // 选项类挂起：keep 保留；select 由新的列表顶替（offer 时注明旧选项作废）

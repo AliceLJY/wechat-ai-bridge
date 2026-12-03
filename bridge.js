@@ -175,6 +175,34 @@ function parseResumeIndex(arg) {
   return /^\d+$/.test(arg) ? Number(arg) : null;
 }
 
+/** /resume <参数> 会绑定哪个会话：序号在 /sessions 列表范围内或不是纯数字 → { sessionId }；序号无效 → { sessionId: null, index } */
+function resumeTarget(chatId, args) {
+  const arg = args.trim();
+  const num = parseResumeIndex(arg);
+  if (num === null) return { sessionId: arg };
+  const cached = lastSessionList.get(chatId);
+  if (cached && num >= 1 && num <= cached.length) return { sessionId: cached[num - 1].session_id };
+  return { sessionId: null, index: num };
+}
+
+/** /backend <名字> 会切到哪个后端：可用就返回小写名字，否则 null（只打印列表） */
+function backendSwitchTarget(args) {
+  const name = String(args || "").toLowerCase();
+  return name && ACTIVE_BACKENDS.includes(name) ? name : null;
+}
+
+/**
+ * 挂起期间 reset 类命令会不会真的生效（与 handleCommand 用同一组判断）。
+ * 不生效（/resume 序号无效、/backend 名字不可用）时 route 按 keep 处理，挂起项原样保留。
+ * /resume <会话ID> 不检查 ID 是否存在：handleCommand 本来就直接绑定，这里保持一致。
+ */
+function commandWillApply(chatId, command) {
+  const { cmd, args } = command;
+  if (cmd === "/backend") return backendSwitchTarget(args) !== null;
+  if (cmd === "/resume") return Boolean(args) && resumeTarget(chatId, args).sessionId !== null;
+  return true;
+}
+
 /** 微信用户 ID → 数字 chatId（sessions.db 用 INTEGER） */
 function userIdToNumeric(userId) {
   let hash = 0;
@@ -672,18 +700,13 @@ async function handleCommand(ctx, text) {
       }
       const backend = getBackendName(chatId);
       const adapter = getAdapter(chatId);
-      let sessionId = args.trim();
       // 支持序号：/resume 3 → 从上次 /sessions 列表取第3条
-      const num = parseResumeIndex(sessionId);
-      if (num !== null) {
-        const cached = lastSessionList.get(chatId);
-        if (cached && num >= 1 && num <= cached.length) {
-          sessionId = cached[num - 1].session_id;
-        } else {
-          await sendText(WECHAT_BOT_TOKEN, ctx.userId, `序号 ${num} 无效，请先 /sessions 查看列表。`, ctx.contextToken);
-          break;
-        }
+      const target = resumeTarget(chatId, args);
+      if (target.sessionId === null) {
+        await sendText(WECHAT_BOT_TOKEN, ctx.userId, `序号 ${target.index} 无效，请先 /sessions 查看列表。`, ctx.contextToken);
+        break;
       }
+      const sessionId = target.sessionId;
       setSession(chatId, sessionId, "", backend, "owned");
       await sendText(WECHAT_BOT_TOKEN, ctx.userId,
         `${adapter.icon} 已绑定会话 ${sessionId.slice(0, 8)}...（${backend}）\n后续消息继续此 session。`,
@@ -841,8 +864,8 @@ async function handleCommand(ctx, text) {
     }
 
     case "/backend": {
-      if (args && ACTIVE_BACKENDS.includes(args.toLowerCase())) {
-        const target = args.toLowerCase();
+      const target = backendSwitchTarget(args);
+      if (target) {
         setChatBackend(chatId, target);
         deleteSession(chatId); // 切后端要开新 session
         const adapter = adapters[target];
@@ -941,7 +964,9 @@ async function onMessage(msg) {
   }
 
   // 检查待处理交互（状态流转见 pending-interactions.js）
-  const routed = pendingInteractions.route(chatId, text, arrivalSeq);
+  const routed = pendingInteractions.route(chatId, text, arrivalSeq, {
+    willApply: (command) => commandWillApply(chatId, command),
+  });
   if (routed.kind === "approval") return; // 工具审批：只认整条 1 / 3 / 4 放行，其余当拒绝
   if (routed.kind === "answer") {
     // 问题 / 快捷回复：整条恰好是编号才映射到选项文本，其余原样当回答
