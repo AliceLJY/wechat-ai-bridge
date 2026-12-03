@@ -235,7 +235,8 @@ test("programming errors are not retried, while real network failures from Node 
   assert.equal(classifyError(Object.assign(new TypeError("The \"url\" argument must be of type string"), { code: "ERR_INVALID_ARG_TYPE" })), "unknown");
 
   assert.equal(classifyError(new TypeError("fetch failed", { cause: Object.assign(new Error("connect ECONNREFUSED"), { code: "ECONNREFUSED" }) })), "network");
-  assert.equal(classifyError(Object.assign(new Error("Unable to connect. Is the computer able to access the url?"), { code: "ConnectionRefused" })), "network");
+  // Bun 1.4.4 实测形态：fetch 网络错误是 TypeError、带 code，消息以 code 开头；经 iLinkPost 抛出时带网络标记
+  assert.equal(classifyError(await iLinkErrorFrom(bunFetchError("ECONNREFUSED", "Unable to connect. Is the computer able to access the url?"))), "network");
   assert.equal(classifyError(Object.assign(new Error("The socket connection was closed unexpectedly."), { code: "ECONNRESET" })), "network");
   assert.equal(classifyError(new Error("something the stack did not label")), "network", "a plain Error with an unrecognised message keeps the old retryable default");
 
@@ -263,4 +264,77 @@ test("retry_after is capped at 60 seconds, from parameters or message text, and 
     assert.equal(delays[1], 60200);
     assert.ok(delays[2] >= 4000 && delays[2] < 4500, `junk retry_after falls back to backoff, got ${delays[2]}`);
   });
+});
+
+// 审查建议：网络错误靠 weixin/api.js 在 fetch 处打标记判断，不靠错误类型或消息反推。
+// 下面的错误形态都按 Node 26 / Bun 1.4.4 本机实测构造。
+function nodeFetchError(causeCode, causeMessage = causeCode) {
+  return new TypeError("fetch failed", { cause: Object.assign(new Error(causeMessage), { code: causeCode }) });
+}
+function bunFetchError(code, text) {
+  return Object.assign(new TypeError(`${code}: ${text}`), { code });
+}
+// 已收到 200 响应头、读响应体时出错
+function brokenBody(err) {
+  return { ok: true, status: 200, json: async () => { throw err; }, text: async () => "" };
+}
+async function iLinkErrorFrom(err) {
+  const { iLinkPost } = await import("../weixin/api.js");
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw err; };
+  try {
+    await iLinkPost("/ilink/bot/sendmessage", {}, "t");
+  } catch (caught) {
+    return caught;
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+  throw new Error("iLinkPost did not throw");
+}
+async function attemptsFor(responder) {
+  return withInstantTimers(() => withFetch(responder, async (calls) => {
+    await sendText("t", "friend@im.wechat", "hello", "c").catch(() => {});
+    return calls.length;
+  }));
+}
+
+test("request-phase network failures (refused, reset, DNS, timeout) are retried for both Node and Bun error shapes", async () => {
+  const cases = {
+    "node refused": nodeFetchError("ECONNREFUSED", "connect ECONNREFUSED 127.0.0.1:9"),
+    "node DNS": nodeFetchError("ENOTFOUND", "getaddrinfo ENOTFOUND ilinkai.weixin.qq.com"),
+    "node headers timeout": nodeFetchError("UND_ERR_HEADERS_TIMEOUT", "Headers Timeout Error"),
+    "node reset before response": nodeFetchError("UND_ERR_SOCKET", "other side closed"),
+    "bun refused": bunFetchError("ECONNREFUSED", "Unable to connect. Is the computer able to access the url?"),
+    "bun reset": bunFetchError("ECONNRESET", "The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()"),
+    "bun address not available": bunFetchError("EADDRNOTAVAIL", "Was there a typo in the url or port?"),
+  };
+  for (const [label, err] of Object.entries(cases)) {
+    assert.equal(await attemptsFor(() => { throw err; }), 4, label);
+  }
+});
+
+test("failures after a 200 arrived (body cut off mid-way, body not JSON) and an invalid URL are not retried", async () => {
+  const cases = {
+    "node body cut off": () => brokenBody(new TypeError("terminated", { cause: Object.assign(new Error("other side closed"), { code: "UND_ERR_SOCKET" }) })),
+    "bun body cut off": () => brokenBody(bunFetchError("ECONNRESET", "The socket connection was closed unexpectedly. For more information, pass `verbose: true` in the second argument to fetch()")),
+    "200 html": () => new Response("<html>gateway</html>", { status: 200, headers: { "Content-Type": "text/html" } }),
+    "node invalid url": () => { throw new TypeError("Failed to parse URL from not a url", { cause: Object.assign(new TypeError("Invalid URL"), { code: "ERR_INVALID_URL" }) }); },
+    "bun invalid url": () => { throw Object.assign(new TypeError("fetch() URL is invalid"), { code: "ERR_INVALID_URL" }); },
+  };
+  for (const [label, responder] of Object.entries(cases)) {
+    assert.equal(await attemptsFor(responder), 1, label);
+  }
+});
+
+test("a fetch the caller aborted keeps its AbortError and is not marked as a network failure", async () => {
+  const { iLinkPost } = await import("../weixin/api.js");
+  const ac = new AbortController();
+  ac.abort();
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async () => { throw new DOMException("This operation was aborted", "AbortError"); };
+  try {
+    await assert.rejects(iLinkPost("/ilink/bot/getupdates", {}, "t", undefined, { signal: ac.signal }), (err) => err.name === "AbortError" && err.isNetworkError !== true);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
 });

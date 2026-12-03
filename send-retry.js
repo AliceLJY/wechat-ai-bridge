@@ -7,13 +7,7 @@ const JITTER_MAX_MS = 500;
 // retry_after 上限（秒）：服务端或报错文本给出离谱的值时，不让这个 chat 一等就是几小时
 const MAX_RETRY_AFTER_SEC = 60;
 
-// 这几类是网络栈给的错误码（Node 的 ECONN*/EAI_AGAIN 等，Bun fetch 的 ConnectionRefused 等）
-const NETWORK_ERROR_CODES = new Set([
-  "ECONNRESET", "ECONNREFUSED", "ECONNABORTED", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN",
-  "EPIPE", "ENETUNREACH", "EHOSTUNREACH", "UND_ERR_SOCKET", "UND_ERR_CONNECT_TIMEOUT",
-  "ConnectionRefused", "ConnectionClosed", "FailedToOpenSocket",
-]);
-// 这几类基本是代码 bug，重试也不会好
+// 这几类基本是代码 bug，重试也不会好（fetch 的网络错误虽然也是 TypeError，但 weixin/api.js 已打上 isNetworkError）
 const PROGRAMMING_ERROR_TYPES = [TypeError, ReferenceError, SyntaxError, RangeError];
 
 /**
@@ -26,12 +20,14 @@ export function classifyError(error) {
   const code = error?.error_code || error?.status || 0;
   const desc = error?.description || error?.message || String(error);
 
+  // weixin/api.js 打的标记优先：请求没发出去/没收到响应 → 可重试；已收到 200 但读响应体失败 → 不重试
+  if (error?.isNetworkError === true) return "network";
+  if (error?.responseIncomplete === true) return "unknown";
   if (code === 429 || /too many requests|retry.after/i.test(desc)) return "rate_limit";
   if (code >= 500) return "server_error";
   if (/can't parse entities|parse entities|find end of the entity/i.test(desc)) return "parse_error";
   if (code >= 400) return "client_error";
   if (/ECONNRESET|ETIMEDOUT|ENOTFOUND|fetch failed|network|socket/i.test(desc)) return "network";
-  if (NETWORK_ERROR_CODES.has(error?.code)) return "network";
   // 抛出来的不是 Error 对象，或是 TypeError 这类代码 bug：不重试，原样抛出
   if (error === null || typeof error !== "object") return "unknown";
   if (PROGRAMMING_ERROR_TYPES.some((T) => error instanceof T)) return "unknown";

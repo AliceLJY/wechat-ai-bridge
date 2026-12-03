@@ -42,19 +42,34 @@ export async function iLinkGet(path, token, baseUrl = DEFAULT_BASE_URL, options 
  */
 export async function iLinkPost(path, body, token, baseUrl = DEFAULT_BASE_URL, options = {}) {
   const url = `${baseUrl}${path}`;
-  const resp = await fetch(url, {
-    method: "POST",
-    headers: makeHeaders(token),
-    body: JSON.stringify(body),
-    signal: options.signal,
-  });
+  let resp;
+  try {
+    resp = await fetch(url, {
+      method: "POST",
+      headers: makeHeaders(token),
+      body: JSON.stringify(body),
+      signal: options.signal,
+    });
+  } catch (err) {
+    // fetch 本身抛错 = 请求没发出去或没收到响应（连接被拒/重置、DNS、超时）：标成网络错误，send-retry 据此重试。
+    // 调用方自己中断（monitor 长轮询超时）和 URL 写错不算。Node 与 Bun 的这类错误都是 TypeError，只能在这里分辨。
+    const code = err?.code ?? err?.cause?.code;
+    if (err && typeof err === "object" && !options.signal?.aborted && code !== "ERR_INVALID_URL") err.isNetworkError = true;
+    throw err;
+  }
   if (!resp.ok) {
     const text = await resp.text().catch(() => "");
     const err = new Error(`iLink POST ${path} ${resp.status}: ${text.slice(0, 300)}`);
     err.status = resp.status;
     throw err;
   }
-  return resp.json();
+  try {
+    return await resp.json();
+  } catch (err) {
+    // 已收到 200、读响应体失败（中途断开、不是 JSON）：服务端可能已经处理了，不重试，免得同一条消息发两次
+    if (err && typeof err === "object") err.responseIncomplete = true;
+    throw err;
+  }
 }
 
 /**
