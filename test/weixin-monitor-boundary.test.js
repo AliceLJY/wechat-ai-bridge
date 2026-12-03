@@ -201,9 +201,12 @@ function loadExtractText() {
   const source = readFileSync(join(repoRoot, "bridge.js"), "utf8");
   const start = source.indexOf("function extractText(msg)");
   assert.ok(start >= 0, "extractText not found in bridge.js");
-  const end = source.indexOf("\n}\n", start);
+  // Windows 上 checkout 出来是 CRLF，函数结尾按 \r?\n}\r?\n 找
+  const tail = /\r?\n\}\r?\n/.exec(source.slice(start));
+  assert.ok(tail, "end of extractText not found");
+  const body = source.slice(start, start + tail.index + tail[0].length);
   // eslint-disable-next-line no-new-func
-  return new Function("ItemType", `${source.slice(start, end + 2)}\nreturn extractText;`)(ItemType);
+  return new Function("ItemType", `${body}\nreturn extractText;`)(ItemType);
 }
 
 test("bridge extractText tolerates missing or odd item lists and returns trimmed text from the first TEXT item", () => {
