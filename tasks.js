@@ -36,6 +36,8 @@ const stmtInsert = db.prepare(`
   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 `);
 
+// completed / cancelled 是终态：之后迟到的 started / approved / completed / failed 不能把它改回去。
+// failed 不算终态：工具被拒时记 failed，之后别的工具获批、本轮正常结束仍要能记 completed。
 const stmtUpdateStatus = db.prepare(`
   UPDATE tasks
   SET status = ?,
@@ -44,6 +46,7 @@ const stmtUpdateStatus = db.prepare(`
       finished_at = ?,
       updated_at = ?
   WHERE task_id = ?
+    AND status NOT IN ('completed', 'cancelled')
 `);
 
 const stmtMarkStarted = db.prepare(`
@@ -52,6 +55,7 @@ const stmtMarkStarted = db.prepare(`
       started_at = ?,
       updated_at = ?
   WHERE task_id = ?
+    AND status NOT IN ('completed', 'cancelled')
 `);
 
 const stmtSetApproval = db.prepare(`
@@ -61,6 +65,7 @@ const stmtSetApproval = db.prepare(`
       approval_tool = ?,
       updated_at = ?
   WHERE task_id = ?
+    AND status NOT IN ('completed', 'cancelled')
 `);
 
 const stmtRecentByChat = db.prepare(`

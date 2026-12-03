@@ -27,6 +27,7 @@ import {
   markTaskRejected,
   completeTask,
   failTask,
+  cancelTask,
 } from "./tasks.js";
 import { createProgressTracker } from "./progress.js";
 import { createBackend, AVAILABLE_BACKENDS } from "./adapters/interface.js";
@@ -38,6 +39,7 @@ import { createDirManager, switchChatDirectory } from "./dir-manager.js";
 import { createIdleMonitor } from "./idle-monitor.js";
 import { protectFileReferences } from "./file-ref-protect.js";
 import { parsePermissionReply } from "./approval-reply.js";
+import { streamErrorResult, finalOutcome } from "./turn-outcome.js";
 import { createMonitor } from "./weixin/monitor.js";
 import { sendText, sendLongText, sendImage, sendFile } from "./weixin/send.js";
 import { ItemType } from "./weixin/types.js";
@@ -329,6 +331,9 @@ async function processPrompt(ctx, prompt) {
   function finalizeSuccess(summary = "") {
     if (!taskFinalized) { completeTask(taskId, summary); taskFinalized = true; }
   }
+  function finalizeCancelled(summary = "") {
+    if (!taskFinalized) { cancelTask(taskId, summary); taskFinalized = true; }
+  }
   function finalizeFailure(summary = "", errorCode = "RESULT_ERROR") {
     if (taskFinalized || !taskId) return;
     // 在 catch 里也会被调用：标失败本身出错（如 SQLite 故障）只记日志，不能再抛出去
@@ -362,6 +367,7 @@ async function processPrompt(ctx, prompt) {
     let capturedSessionId = sessionId || null;
     let resultText = "";
     let resultSuccess = true;
+    let resultCancelled = false;
     const capturedImages = [];  // { data, mediaType }
     const capturedFiles = [];
 
@@ -447,13 +453,13 @@ async function processPrompt(ctx, prompt) {
         }
       }
     } catch (err) {
-      if (err.name === "AbortError" || err.message?.includes("aborted")) {
-        resultText = "";
-        resultSuccess = true;
+      const streamResult = streamErrorResult(err);
+      resultText = streamResult.text;
+      resultSuccess = streamResult.success;
+      resultCancelled = streamResult.cancelled;
+      if (streamResult.success) {
         console.log(`[${adapter.label}] 已取消`);
       } else {
-        resultText = `SDK 错误: ${err.message}`;
-        resultSuccess = false;
         console.error(`[${adapter.label}] SDK 异常: ${err.message}`);
         finalizeFailure(summarizeText(resultText, 240), "EXECUTOR_ERROR");
       }
@@ -550,10 +556,14 @@ async function processPrompt(ctx, prompt) {
 
     // 发送最终结果
     if (resultText) resultText = protectFileReferences(resultText);
-    if (!resultSuccess) {
+    const outcome = finalOutcome({ success: resultSuccess, text: resultText, cancelled: resultCancelled });
+    if (outcome.status === "cancelled") {
+      // 用户已收到中断提示，这里只记状态，不再补「无输出」
+      finalizeCancelled("cancelled");
+    } else if (outcome.reply === "error") {
       finalizeFailure(summarizeText(resultText, 240), "RESULT_ERROR");
       await weSendLong(ctx.userId, `${adapter.label} 错误: ${resultText}`, ctx.contextToken);
-    } else if (resultText) {
+    } else if (outcome.reply === "text") {
       finalizeSuccess(summarizeText(resultText, 240));
       // 快捷回复检测
       const replies = detectQuickReplies(resultText);
