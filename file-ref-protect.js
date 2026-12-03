@@ -21,13 +21,63 @@ const FILE_EXTENSIONS_WITH_TLD = new Set([
   "do",  // Dominican Republic → Makefile.do etc
 ]);
 
-// 匹配 word.ext 格式的文件名（含路径前缀）
-// 不匹配已在 URL 中的（://前缀）
-const EXT_GROUP = [...FILE_EXTENSIONS_WITH_TLD].join("|");
-const FILE_REF_RE = new RegExp(
-  `(?<![:/\\w])([a-zA-Z0-9_][a-zA-Z0-9_.\\-/]*\\.(?:${EXT_GROUP}))(?![a-zA-Z0-9_/])`,
-  "gi"
-);
+// 匹配 word.ext 格式的文件名（含路径前缀），不匹配已在 URL 中的（://前缀）。
+// 语义等同于原正则（a4aa596 及以前）：
+//   /(?<![:/\w])([a-zA-Z0-9_][a-zA-Z0-9_.\-/]*\.(?:md|go|…))(?![a-zA-Z0-9_/])/gi
+// 原正则从每个起点都扫到串尾再回溯，长串上是平方级（"a.".repeat(32000) 约 2 秒）；这里改成一遍线性扫描，输出逐字不变。
+const EXT_LENGTHS = [...new Set([...FILE_EXTENSIONS_WITH_TLD].map((ext) => ext.length))];
+const isWordChar = (c) => c !== undefined && /[A-Za-z0-9_]/.test(c);
+const isRunChar = (c) => c !== undefined && /[A-Za-z0-9_.\-/]/.test(c);
+
+// 在 [start, end) 这一段文件名字符里找出原正则会命中的区间
+function findRefsInRun(text, start, end, found) {
+  const len = end - start;
+  // bestEnd[d]：点号位于 ≥ d 的所有「.ext」里最靠后的结束位置（相对 start），没有则 -1
+  const bestEnd = new Array(len + 2).fill(-1);
+  for (let p = len - 1; p >= 0; p--) {
+    let best = bestEnd[p + 1];
+    if (text[start + p] === ".") {
+      for (const extLen of EXT_LENGTHS) {
+        const e = p + 1 + extLen;
+        if (e > len) continue;
+        if (!FILE_EXTENSIONS_WITH_TLD.has(text.slice(start + p + 1, start + e).toLowerCase())) continue;
+        const after = text[start + e];
+        if (isWordChar(after) || after === "/") continue; // (?![a-zA-Z0-9_/])
+        if (e > best) best = e;
+      }
+    }
+    bestEnd[p] = best;
+  }
+  for (let s = 0; s < len; s++) {
+    if (!isWordChar(text[start + s])) continue;
+    const prev = text[start + s - 1];
+    if (prev === ":" || prev === "/" || isWordChar(prev)) continue; // (?<![:/\w])
+    const e = bestEnd[s + 1]; // 贪婪：点号至少在起点之后一位，取最靠后的结尾
+    if (e < 0) continue;
+    found.push([start + s, start + e]);
+    s = e - 1; // 下一次从命中结尾继续找，同 /g 的 lastIndex
+  }
+}
+
+function wrapFileRefs(text) {
+  const found = [];
+  let i = 0;
+  while (i < text.length) {
+    if (!isRunChar(text[i])) { i++; continue; }
+    let j = i;
+    while (j < text.length && isRunChar(text[j])) j++;
+    findRefsInRun(text, i, j, found);
+    i = j;
+  }
+  if (!found.length) return text;
+  let out = "";
+  let last = 0;
+  for (const [a, b] of found) {
+    out += `${text.slice(last, a)}\`${text.slice(a, b)}\``;
+    last = b;
+  }
+  return out + text.slice(last);
+}
 
 /**
  * 在纯文本中将 TLD 类文件名用反引号包裹
@@ -62,8 +112,6 @@ export function protectFileReferences(text) {
   // 只在纯文本段做替换
   return segments.map(seg => {
     if (seg.type === "code") return seg.content;
-    return seg.content.replace(FILE_REF_RE, (fullMatch) => {
-      return `\`${fullMatch}\``;
-    });
+    return wrapFileRefs(seg.content);
   }).join("");
 }
