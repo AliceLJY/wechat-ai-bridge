@@ -242,7 +242,7 @@ test("问题挂起后来审批：审批消息带说明，问题暂停；审批�
 
   // 被顶掉的问题重新发出，还能按编号回答
   await pi.idle(CHAT);
-  assert.ok(sent.at(-1).startsWith(TEXT.restoredAfterApproval));
+  assert.ok(sent.at(-1).startsWith(TEXT.restoredAfterDeny));
   assert.ok(sent.at(-1).includes("选哪个颜色"));
   assert.deepEqual(pi.route(CHAT, "1", pi.stamp()), { kind: "answer", prompt: "红色" });
 });
@@ -280,7 +280,7 @@ test("审批挂起后来问题：问题先不发，审批结束后再发；回�
   assert.equal(await decision, "allow");
   await pi.idle(CHAT);
   assert.equal(sent.length, 2);
-  assert.ok(sent[1].startsWith(TEXT.restoredAfterApproval));
+  assert.ok(sent[1].startsWith(TEXT.restoredAfterAllow));
   assert.deepEqual(pi.route(CHAT, "1", pi.stamp()), { kind: "answer", prompt: "红色" });
 });
 

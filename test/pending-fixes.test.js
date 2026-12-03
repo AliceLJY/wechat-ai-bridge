@@ -105,3 +105,104 @@ test("F5 bridge.js：route 传入 commandWillApply；它和 handleCommand 用同
   assert.ok(handle.includes("backendSwitchTarget(args)"), "/backend 执行用同一判断");
   assert.ok(handle.includes("resumeTarget(chatId, args)"), "/resume 执行用同一判断");
 });
+
+// ── F4：任务中断时暂存的问题一并丢弃；正常结束按实际结果写文案 ──
+
+async function suspendedQuestionUnderApproval(extra = {}) {
+  const ctx = setup();
+  const q = question(ctx.notify);
+  await ctx.pi.offer(CHAT, q);
+  const decision = ctx.pi.requestPermission(CHAT, permission(ctx.notify, extra));
+  await ctx.pi.idle(CHAT);
+  assert.deepEqual(ctx.pi.snapshot(CHAT), { active: "permission", suspended: "question", queued: 1 });
+  return { ...ctx, q, decision };
+}
+
+test("F4 本轮被中断（取消 / 空闲超时 / SDK 中断 / 进程收尾都走 AbortSignal）：暂存的问题丢弃，不再重发", async () => {
+  for (const which of [0, 1]) { // 0 = SDK 的单次调用 signal，1 = 本轮 signal
+    const signals = [new AbortController(), new AbortController()];
+    const { pi, sent, decision } = await suspendedQuestionUnderApproval({ signals: signals.map((c) => c.signal) });
+    const before = sent.length;
+    signals[which].abort();
+    assert.equal(await decision, "deny");
+    await pi.idle(CHAT);
+    assert.equal(sent.length, before, "中断后不应再发消息");
+    assert.deepEqual(pi.snapshot(CHAT), { active: null, suspended: null, queued: 0 });
+  }
+});
+
+test("F4 审批已答复、问题重发还在排队时本轮被中断：问题不再重发", async () => {
+  const ac = new AbortController();
+  const { pi, sent, decision } = await suspendedQuestionUnderApproval({ signals: [ac.signal] });
+  const before = sent.length;
+  pi.route(CHAT, "1", pi.stamp());
+  ac.abort(); // 同一个同步段里：审批刚结束、恢复消息尚未发出
+  assert.equal(await decision, "allow");
+  await pi.idle(CHAT);
+  assert.equal(sent.length, before, "中断后不应再发消息");
+  assert.equal(pi.snapshot(CHAT).active, null);
+});
+
+test("F4 正常结束时重发文案与实际结果一致，问题文本与编号逐字不变", async () => {
+  const cases = [
+    ["1", "allow", "restoredAfterAllow"],
+    ["3", "always", "restoredAfterAllow"],
+    ["4", "yolo", "restoredAfterAllow"],
+    ["2", "deny", "restoredAfterDeny"],
+    ["好的", "deny", "restoredAfterDeny"],
+  ];
+  for (const [reply, choice, key] of cases) {
+    const { pi, sent, q, decision } = await suspendedQuestionUnderApproval();
+    pi.route(CHAT, reply, pi.stamp());
+    assert.equal(await decision, choice, reply);
+    await pi.idle(CHAT);
+    assert.equal(typeof PI.TEXT[key], "string", `TEXT.${key}`);
+    assert.equal(sent.at(-1), PI.TEXT[key] + q.text, reply);
+    assert.deepEqual(pi.route(CHAT, "3", pi.stamp()), { kind: "answer", prompt: "绿色" });
+  }
+  for (const [key, text] of Object.entries(PI.TEXT)) {
+    if (key.startsWith("restoredAfter")) assert.ok(!text.includes("已处理"), `${key} 不应笼统写「已处理」`);
+  }
+});
+
+test("F4 审批超时：重发文案写超时，问题文本逐字不变", async () => {
+  let fire;
+  const errors = [];
+  const pi = PI.createPendingInteractions({ setTimer: (fn) => { fire = fn; return 1; }, clearTimer: () => {}, onError: (e) => errors.push(e) });
+  const sent = [];
+  const notify = async (m) => { sent.push(m); };
+  const q = question(notify);
+  await pi.offer(CHAT, q);
+  const decision = pi.requestPermission(CHAT, permission(notify));
+  await pi.idle(CHAT);
+  fire();
+  assert.equal(await decision, "timeout");
+  await pi.idle(CHAT);
+  assert.equal(sent.at(-1), PI.TEXT.restoredAfterTimeout + q.text);
+});
+
+test("F4 审批消息没发出去：暂存的问题重发时说明审批消息发送失败", async () => {
+  const { pi, sent, notify } = setup();
+  const first = pi.requestPermission(CHAT, permission(notify));
+  const failing = pi.requestPermission(CHAT, permission(async () => { throw new Error("send failed"); }));
+  await pi.idle(CHAT);
+  const q = question(notify);
+  assert.equal(await pi.offer(CHAT, q), "deferred");
+  pi.route(CHAT, "1", pi.stamp()); // 第一条批准，轮到第二条时发送失败
+  assert.equal(await first, "allow");
+  await assert.rejects(failing, /send failed/);
+  await pi.idle(CHAT);
+  assert.equal(sent.at(-1), PI.TEXT.restoredAfterSendFailure + q.text);
+  // 审批消息没发出时问题还没挂出去：offer 等锁、轮到时直接正常发出，不带任何审批说明
+  const fresh = setup();
+  const gate = {};
+  const blocker = new Promise((r) => { gate.release = r; });
+  const failing2 = fresh.pi.requestPermission(CHAT, permission(async () => { await blocker; throw new Error("x"); }));
+  await new Promise((r) => setImmediate(r));
+  const q2 = question(fresh.notify);
+  const offered = fresh.pi.offer(CHAT, q2);
+  gate.release();
+  await assert.rejects(failing2, /x/);
+  assert.equal(await offered, "shown");
+  assert.equal(fresh.sent.at(-1), q2.text);
+});

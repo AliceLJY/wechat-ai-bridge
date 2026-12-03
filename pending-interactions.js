@@ -71,7 +71,9 @@ export const TEXT = Object.freeze({
   approvalOverOther:
     "⚠️ 现在等待的是工具审批，不是刚才的问题。\n" +
     "刚才的问题先暂停，审批处理完会重新发给你；这条消息之前发出的回复都不算审批。\n\n",
-  restoredAfterApproval: "↩️ 工具审批已处理。下面的问题还在等你回复：\n\n",
+  restoredAfterAllow: "✅ 工具审批已通过。下面的问题还在等你回复：\n\n",
+  restoredAfterDeny: "🚫 工具审批已拒绝。下面的问题还在等你回复：\n\n",
+  restoredAfterSendFailure: "⚠️ 工具审批消息发送失败。下面的问题还在等你回复：\n\n",
   restoredAfterTimeout: "⏱ 工具审批超时，已按拒绝处理。下面的问题还在等你回复：\n\n",
   replacedEarlier: "（之前的问题选项已作废，数字回复只对应下面这些）\n\n",
   choicesDropped: "刚才的问题选项已作废。",
@@ -148,14 +150,31 @@ export function createPendingInteractions(options = {}) {
     });
   }
 
-  function restoreSuspended(chatId, how) {
+  /** 审批结果 → 重发问题时的开头说明（与实际发生的事一致） */
+  function restorePrefix(how) {
+    if (how === "timeout") return TEXT.restoredAfterTimeout;
+    if (how === "allow" || how === "always" || how === "yolo") return TEXT.restoredAfterAllow;
+    if (how === null || how === undefined) return TEXT.restoredAfterSendFailure;
+    return TEXT.restoredAfterDeny;
+  }
+
+  /**
+   * 审批结束后重发暂存的选项。signals 是刚结束那条审批的中断信号：
+   * 本轮已被中断（/cancel 以外的取消、空闲超时、SDK 中断、进程收尾）时，暂存的问题属于已经结束的任务，直接丢弃不重发。
+   * 在拿到锁之后才检查，所以「审批刚答复、重发还在排队时本轮被中断」也会丢弃。
+   */
+  function restoreSuspended(chatId, how, signals = []) {
     return withLock(chatId, async () => {
       const st = state(chatId);
       if (permissionPhase(st) || !st.suspended) return;
+      if (signals.some((signal) => signal?.aborted)) {
+        st.suspended = null;
+        return;
+      }
       const item = st.suspended;
       st.suspended = null;
       const gen = st.gen;
-      let prefix = how === "timeout" ? TEXT.restoredAfterTimeout : TEXT.restoredAfterApproval;
+      let prefix = restorePrefix(how);
       if (item.replacedEarlier) prefix += TEXT.replacedEarlier;
       try {
         await item.notify(prefix + item.text);
@@ -180,8 +199,8 @@ export function createPendingInteractions(options = {}) {
   function requestPermission(chatId, req) {
     const st = state(chatId);
     return new Promise((resolveChoice, rejectChoice) => {
-      const entry = { ...req, resolveChoice, rejectChoice, settled: false, timer: null };
       const signals = (req.signals || []).filter(Boolean);
+      const entry = { ...req, signals, resolveChoice, rejectChoice, settled: false, timer: null };
       if (signals.some((signal) => signal.aborted)) {
         resolveChoice("deny");
         return;
@@ -242,7 +261,7 @@ export function createPendingInteractions(options = {}) {
 
     if (!advance) return;
     if (st.permQueue.length > 0) startNext(chatId);
-    else if (st.suspended) restoreSuspended(chatId, choice);
+    else if (st.suspended) restoreSuspended(chatId, error ? null : choice, entry.signals);
   }
 
   /** 结束这个对话的全部挂起项。审批里正在展示的那条按 text 解析（/cancel → "cancel"，其余 → "deny"），排队的按拒绝 */
