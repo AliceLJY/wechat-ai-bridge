@@ -78,8 +78,8 @@ export function createMonitor(token, onMessage, options = {}) {
       // 处理消息
       const msgs = resp.msgs || [];
       for (const msg of msgs) {
-        // 只处理用户发来的消息
-        if (msg.message_type === MessageType.USER) {
+        // 只处理用户发来的消息；null、数字等坏条目直接跳过，不能抛出去把同批后面的消息一起丢掉（游标已前移）
+        if (msg && typeof msg === "object" && msg.message_type === MessageType.USER) {
           try {
             await onMessage(msg);
           } catch (err) {

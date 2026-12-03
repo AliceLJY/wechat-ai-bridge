@@ -226,3 +226,16 @@ test("bridge extractText tolerates missing or odd item lists and returns trimmed
   const long = `  ${"x".repeat(100_000)}  `;
   assert.equal(extractText({ item_list: [{ type: ItemType.TEXT, text_item: { text: long } }] }).length, 100_000);
 });
+
+// PR #14 疑似 bug 第 4 条：同一批里夹着 null / 非对象条目时，坏条目跳过，后面的消息照常投递。
+test("a null or non-object entry in a batch is skipped and later messages in the same batch are still delivered", async () => {
+  if (!isolated) return;
+  const seen = [];
+  const { requests } = await runMonitor([
+    jsonResponse({ get_updates_buf: "cursor-after-bad-batch", msgs: [userMsg("a", "1"), null, 42, "str", userMsg("c", "3")] }),
+    jsonResponse({ msgs: [userMsg("d", "4")] }),
+  ], async (msg) => { seen.push(msg.id); });
+  assert.deepEqual(seen, ["a", "c", "d"]);
+  assert.equal(requests.length, 2);
+  assert.equal(requests[1].body.get_updates_buf, "cursor-after-bad-batch");
+});
