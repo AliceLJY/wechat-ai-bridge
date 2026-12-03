@@ -46,9 +46,12 @@ export function createFlushGate(options = {}) {
 
     if (gate.batchTimer) return; // 已经在等窗口了
 
-    gate.batchTimer = setTimeout(async () => {
+    gate.batchTimer = setTimeout(() => {
       gate.batchTimer = null;
-      await flush(chatId);
+      // 定时器回调没人 await：processFn 的失败必须在这里接住，否则是未处理的 promise 拒绝，进程会退出
+      flush(chatId).catch((err) => {
+        console.error(`[FlushGate] chatId=${chatId} processing failed: ${err?.stack || err}`);
+      });
     }, batchDelayMs);
   }
 

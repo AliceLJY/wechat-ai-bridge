@@ -317,24 +317,32 @@ async function processPrompt(ctx, prompt) {
   const backendName = getBackendName(chatId);
   const verboseLevel = verboseSettings.get(chatId) ?? DEFAULT_VERBOSE;
   const progress = createProgressTracker(WECHAT_BOT_TOKEN, ctx.userId, ctx.contextToken, verboseLevel, adapter.label);
-  const taskId = createTask({
-    chatId,
-    backend: backendName,
-    executor: executor.name,
-    capability: "ai_turn",
-    action: "stream_query",
-    promptSummary: summarizeText(prompt, 120),
-  });
+  let taskId = null;
   let taskFinalized = false;
 
   function finalizeSuccess(summary = "") {
     if (!taskFinalized) { completeTask(taskId, summary); taskFinalized = true; }
   }
   function finalizeFailure(summary = "", errorCode = "RESULT_ERROR") {
-    if (!taskFinalized) { failTask(taskId, summary, errorCode); taskFinalized = true; }
+    if (taskFinalized || !taskId) return;
+    // 在 catch 里也会被调用：标失败本身出错（如 SQLite 故障）只记日志，不能再抛出去
+    try {
+      failTask(taskId, summary, errorCode);
+      taskFinalized = true;
+    } catch (err) {
+      console.error(`[task] 标记任务失败时出错 (${taskId}): ${err.message}`);
+    }
   }
 
   try {
+    taskId = createTask({
+      chatId,
+      backend: backendName,
+      executor: executor.name,
+      capability: "ai_turn",
+      action: "stream_query",
+      promptSummary: summarizeText(prompt, 120),
+    });
     markTaskStarted(taskId);
     idleMonitor.startProcessing(chatId);
     await progress.start();

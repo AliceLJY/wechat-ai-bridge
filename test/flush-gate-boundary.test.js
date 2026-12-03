@@ -1,5 +1,8 @@
 // 边界：消息合并闸门。空闲时攒窗口合并；处理中（例如发送在重试）又来新消息时入缓冲、满了丢弃、处理完自动续处理。
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import test from "node:test";
 import { createFlushGate } from "../flush-gate.js";
 
@@ -123,4 +126,44 @@ test("the newest processFn is used for a buffered batch", async () => {
   release.resolve();
   await waitFor(() => seen.length === 2);
   assert.deepEqual(seen, ["old", "new"]);
+});
+
+test("a processFn that rejects is caught and logged; no unhandled rejection, the gate keeps working", async () => {
+  const unhandled = [];
+  const onUnhandled = (reason) => { unhandled.push(reason); };
+  process.on("unhandledRejection", onUnhandled);
+  const realError = console.error;
+  const logged = [];
+  console.error = (...args) => logged.push(args.join(" "));
+  try {
+    const gate = createFlushGate({ batchDelayMs: 5 });
+    const calls = [];
+    await gate.enqueue(1, { ctx: 1, prompt: "boom" }, async (_c, p) => { calls.push(p); throw new Error("SQLITE_BUSY: database is locked"); });
+    await waitFor(() => calls.length === 1 && !gate.isProcessing(1));
+    await sleep(20);
+    assert.deepEqual(unhandled, [], "processFn failure leaked as an unhandled rejection");
+    assert.ok(logged.some((line) => line.includes("SQLITE_BUSY")), "failure was not logged");
+    await gate.enqueue(1, { ctx: 2, prompt: "after" }, async (_c, p) => { calls.push(p); });
+    await waitFor(() => calls.length === 2);
+    assert.equal(calls[1], "after");
+  } finally {
+    process.off("unhandledRejection", onUnhandled);
+    console.error = realError;
+  }
+});
+
+test("bridge processPrompt: createTask runs inside the try, and marking the task failed cannot throw out of the catch", () => {
+  // bridge.js 顶层会连微信、读 token，无法 import；按现有写法核对源码结构。
+  const source = readFileSync(join(dirname(fileURLToPath(import.meta.url)), "..", "bridge.js"), "utf8");
+  const start = source.indexOf("async function processPrompt(ctx, prompt)");
+  assert.ok(start >= 0, "processPrompt not found");
+  const end = /\r?\n\}\r?\n/.exec(source.slice(start));
+  const body = source.slice(start, start + end.index);
+  const outerTry = body.search(/\r?\n  try \{/);
+  const create = body.indexOf("createTask(");
+  assert.ok(outerTry > 0 && create > outerTry, "createTask must be inside processPrompt's outer try");
+  const ffStart = body.indexOf("function finalizeFailure");
+  assert.ok(ffStart >= 0, "finalizeFailure not found");
+  const ffBody = body.slice(ffStart, body.indexOf("\n  }", ffStart));
+  assert.match(ffBody, /try\s*\{[\s\S]*failTask\([\s\S]*\}\s*catch/, "failTask inside finalizeFailure must be guarded");
 });
