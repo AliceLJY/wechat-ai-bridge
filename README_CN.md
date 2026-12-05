@@ -248,7 +248,7 @@ export function createAdapter(config = {}) {
 | [telegram-ai-bridge](https://github.com/AliceLJY/telegram-ai-bridge) | 同架构，Telegram 界面 |
 | [tg-bridge-channel](https://github.com/AliceLJY/tg-bridge-channel) | 姊妹桥接，基于 Claude Agent View 后台 session（channel/pool 引擎） |
 | [recallnest](https://github.com/AliceLJY/recallnest) | MCP 记忆工作台 |
-| [openclaw-tunnel](https://github.com/AliceLJY/openclaw-tunnel) | Docker ↔ 宿主机 CLI 桥接 |
+| [openclaw-tunnel](https://github.com/AliceLJY/openclaw-tunnel) | Docker ↔ 宿主机 CLI 桥接 *（2026-09 已退役，仓库已归档）* |
 
 ## 许可证
 

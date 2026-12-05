@@ -314,7 +314,7 @@ Part of the **小试AI** open-source AI workflow:
 | [telegram-ai-bridge](https://github.com/AliceLJY/telegram-ai-bridge) | Same architecture, Telegram interface |
 | [tg-bridge-channel](https://github.com/AliceLJY/tg-bridge-channel) | Sister bridge using Claude Agent View background sessions (channel/pool engine) |
 | [recallnest](https://github.com/AliceLJY/recallnest) | MCP memory workbench |
-| [openclaw-tunnel](https://github.com/AliceLJY/openclaw-tunnel) | Docker ↔ host CLI bridge |
+| [openclaw-tunnel](https://github.com/AliceLJY/openclaw-tunnel) | Docker ↔ host CLI bridge *(retired Sep 2026, archived)* |
 
 ## License
 
